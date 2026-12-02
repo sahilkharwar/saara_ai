@@ -1,0 +1,54 @@
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+.vscode/
+.idea/
+.DS_Store
+*.log
+
+# Local recordings and database exports
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.bson
+*.dump
+/backups/
+**/backups/
+
+# Local snapshots and copied framework backups
+*.bak
+*.backup
+/Framework.backup/
+
+# Live2D Core binaries and sample model assets are supplied locally under
+# the applicable Live2D license; only their license/readme notices are kept.
+/frontend/public/Core/*
+!/frontend/public/Core/LICENSE.md
+!/frontend/public/Core/RedistributableFiles.txt
+!/frontend/public/Core/README.md
+!/frontend/public/Core/README.ja.md
+/frontend/public/live2d/core/live2dcubismcore.js
+/frontend/public/Resources/Haru/
+
+# Local development notes and generated diagnostics
+/CODEX_HANDOFF.md
+/CODEX_SESSION_LOG.md
+/frontend/live2d-errors.txt
+/frontend/src/features/hi.txt
+/test_acoustic_samples.py

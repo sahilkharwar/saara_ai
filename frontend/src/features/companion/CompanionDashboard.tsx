@@ -1,0 +1,1470 @@
+import { useEffect, useRef, useState } from "react";
+import { useAuth } from "../auth/AuthContext";
+import {
+  createConversation,
+  getDailyVoiceUsage,
+  getMemoryConsent,
+  type MemoryConsent,
+} from "./companionApi";
+import MemoryConsentModal from "./MemoryConsentModal";
+import {
+  connectVoiceLive,
+  streamVoiceAudio,
+  type VoiceLiveSession,
+} from "../../lib/api";
+import OnboardingModal from "./OnboardingModal";
+import {
+  initializeEterniaPageContext,
+  notifyEterniaWidgetState,
+  subscribeEterniaPageContext,
+  type EterniaPageContext,
+} from "../../lib/eterniaContext";
+
+type SaaraState = "idle" | "listening" | "thinking" | "speaking";
+
+const AUDIO_TYPES = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/mp4",
+  "audio/wav",
+];
+
+const MAX_AUDIO_SIZE_BYTES = 15 * 1024 * 1024;
+const SPEECH_THRESHOLD = 0.025;
+const SPEECH_END_SILENCE_MS = 850;
+const SPEECH_START_CONFIRM_MS = 120;
+const DAILY_VOICE_LIMIT_MESSAGE =
+  "Your 4-hour daily chat limit with Saara has ended. Come back tomorrow to continue.";
+
+function getSupportedAudioType(): string {
+  if (typeof MediaRecorder === "undefined") return "";
+
+  return (
+    AUDIO_TYPES.find((type) => MediaRecorder.isTypeSupported(type)) ?? ""
+  );
+}
+
+export default function CompanionDashboard() {
+  const { user } = useAuth();
+  const [eterniaPageContext, setEterniaPageContext] =
+    useState<EterniaPageContext | null>(null);
+
+  useEffect(() => {
+    const stopListening = initializeEterniaPageContext();
+    const unsubscribe = subscribeEterniaPageContext(setEterniaPageContext);
+    return () => {
+      unsubscribe();
+      stopListening();
+    };
+  }, []);
+
+  const [saaraState, setSaaraState] = useState<SaaraState>("idle");
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [latestReply, setLatestReply] = useState("");
+  const [isInitializing, setIsInitializing] = useState(true);
+  const [isSessionActive, setIsSessionActive] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isCompact, setIsCompact] = useState(false);
+  const screenRef = useRef<HTMLElement | null>(null);
+  const [isSessionExpired, setIsSessionExpired] = useState(false);
+  const [isLoadingDailyUsage, setIsLoadingDailyUsage] = useState(true);
+  const [dailyUsageError, setDailyUsageError] = useState("");
+
+  useEffect(() => {
+    const screen = screenRef.current;
+    if (!screen) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      const { width, height } = screen.getBoundingClientRect();
+      notifyEterniaWidgetState({
+        compact: isCompact,
+        width,
+        height,
+      });
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [isCompact]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadDailyUsage() {
+      if (!user?.id) {
+        setIsLoadingDailyUsage(false);
+        setIsSessionExpired(false);
+        return;
+      }
+
+      setIsLoadingDailyUsage(true);
+      setDailyUsageError("");
+      setIsSessionExpired(false);
+
+      try {
+        const usage = await getDailyVoiceUsage();
+        if (cancelled) return;
+
+        setIsSessionExpired(usage.is_limit_reached);
+      } catch (loadError) {
+        console.error("Unable to load daily Saara voice usage:", loadError);
+        if (!cancelled) {
+          setDailyUsageError(
+            "Daily chat availability could not be checked. Try again.",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingDailyUsage(false);
+        }
+      }
+    }
+
+    void loadDailyUsage();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [memoryConsent, setMemoryConsent] = useState<MemoryConsent | null>(
+    null,
+  );
+  const [showMemorySettings, setShowMemorySettings] = useState(false);
+  const [isLoadingMemoryConsent, setIsLoadingMemoryConsent] = useState(false);
+  const [memoryConsentError, setMemoryConsentError] = useState("");
+
+  const conversationInitializationRef = useRef<{
+    userId: string;
+    promise: ReturnType<typeof createConversation>;
+  } | null>(null);
+
+  const mountedRef = useRef(true);
+  const sessionActiveRef = useRef(false);
+  const busyRef = useRef(false);
+
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const monitorFrameRef = useRef<number | null>(null);
+
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const recordedBytesRef = useRef(0);
+  const recordingLimitReachedRef = useRef(false);
+
+  const silenceStartRef = useRef<number | null>(null);
+  const speechStartRef = useRef<number | null>(null);
+  const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+
+  const playbackContextRef = useRef<AudioContext | null>(null);
+  const playbackAnalyserRef = useRef<AnalyserNode | null>(null);
+  const playbackSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const playbackNextTimeRef = useRef(0);
+  const playbackPendingRef = useRef(0);
+  const playbackStreamCompleteRef = useRef(false);
+  const streamAbortControllerRef = useRef<AbortController | null>(null);
+  const voiceLiveSessionRef = useRef<VoiceLiveSession | null>(null);
+  const playbackDecodingRef = useRef(0);
+  const playbackActiveRef = useRef(false);
+  const interruptingRef = useRef(false);
+  const playbackGenerationRef = useRef(0);
+
+  const displayName = user?.display_name || "there";
+
+  async function openMemorySettings() {
+    if (memoryConsent) {
+      setShowMemorySettings(true);
+      return;
+    }
+
+    if (isLoadingMemoryConsent) return;
+
+    setIsLoadingMemoryConsent(true);
+    setMemoryConsentError("");
+
+    try {
+      const currentConsent = await getMemoryConsent();
+      setMemoryConsent(currentConsent);
+      setShowMemorySettings(true);
+    } catch (loadError) {
+      console.error("Unable to load Saara memory settings:", loadError);
+      setMemoryConsentError("Memory settings could not be loaded.");
+    } finally {
+      setIsLoadingMemoryConsent(false);
+    }
+  }
+
+  // Check whether this user has already completed onboarding.
+  useEffect(() => {
+    if (!user?.id) {
+      setShowOnboarding(false);
+      return;
+    }
+
+    try {
+      const saved = localStorage.getItem(
+        `saara_onboarding_${user.id}`,
+      );
+
+      const completed = saved
+        ? JSON.parse(saved)?.completed === true
+        : false;
+
+      setShowOnboarding(!completed);
+    } catch {
+      setShowOnboarding(true);
+    }
+  }, [user?.id]);
+
+  // Load the server-side memory consent decision for this account.
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!user?.id) {
+      setMemoryConsent(null);
+      setShowMemorySettings(false);
+      setMemoryConsentError("");
+      setIsLoadingMemoryConsent(false);
+      return;
+    }
+
+    setIsLoadingMemoryConsent(true);
+    setMemoryConsentError("");
+
+    getMemoryConsent()
+      .then((consent) => {
+        if (!cancelled) {
+          setMemoryConsent(consent);
+        }
+      })
+      .catch((loadError) => {
+        console.error("Unable to load Saara memory consent:", loadError);
+
+        if (!cancelled) {
+          setMemoryConsent(null);
+          setMemoryConsentError("Memory settings could not be loaded.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingMemoryConsent(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+
+    async function initializeConversation() {
+      let initialization: {
+        userId: string;
+        promise: ReturnType<typeof createConversation>;
+      } | null = null;
+
+      try {
+        setIsInitializing(true);
+        setError("");
+
+        if (!user?.id) return;
+
+        initialization = conversationInitializationRef.current;
+
+        if (!initialization || initialization.userId !== user.id) {
+          setConversationId(null);
+          initialization = {
+            userId: user.id,
+            promise: createConversation(),
+          };
+          conversationInitializationRef.current = initialization;
+        }
+
+        const conversation = await initialization.promise;
+
+        if (!mountedRef.current) return;
+
+        setConversationId(conversation.id);
+      } catch (err) {
+        if (
+          initialization &&
+          conversationInitializationRef.current === initialization
+        ) {
+          conversationInitializationRef.current = null;
+        }
+
+        if (mountedRef.current) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to initialize Saara.",
+          );
+        }
+      } finally {
+        if (mountedRef.current) {
+          setIsInitializing(false);
+        }
+      }
+    }
+
+    void initializeConversation();
+
+    return () => {
+      mountedRef.current = false;
+      sessionActiveRef.current = false;
+
+      if (monitorFrameRef.current !== null) {
+        cancelAnimationFrame(monitorFrameRef.current);
+      }
+
+      if (inactivityTimerRef.current !== null) {
+        clearTimeout(inactivityTimerRef.current);
+      }
+
+      if (recorderRef.current?.state === "recording") {
+        recorderRef.current.onstop = null;
+        recorderRef.current.stop();
+      }
+
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+
+      if (audioContextRef.current) {
+        void audioContextRef.current.close();
+      }
+
+      streamAbortControllerRef.current?.abort();
+      voiceLiveSessionRef.current?.close();
+      voiceLiveSessionRef.current = null;
+      window.speechSynthesis?.cancel();
+
+      playbackSourcesRef.current.forEach((source) => {
+        try {
+          source.stop();
+        } catch {
+          // Already stopped.
+        }
+      });
+
+      playbackSourcesRef.current.clear();
+
+      if (playbackContextRef.current) {
+        void playbackContextRef.current.close();
+        playbackContextRef.current = null;
+      }
+    };
+  }, []);
+
+  function clearInactivityTimer() {
+    if (inactivityTimerRef.current !== null) {
+      clearTimeout(inactivityTimerRef.current);
+      inactivityTimerRef.current = null;
+    }
+  }
+
+  // Saara stays active until the user explicitly closes the voice session.
+  // Keep this helper so existing recording flow calls remain simple.
+  function scheduleInactivityTimer() {
+    clearInactivityTimer();
+  }
+
+  function releaseMicrophone() {
+    if (monitorFrameRef.current !== null) {
+      cancelAnimationFrame(monitorFrameRef.current);
+      monitorFrameRef.current = null;
+    }
+
+    if (inactivityTimerRef.current !== null) {
+      clearTimeout(inactivityTimerRef.current);
+      inactivityTimerRef.current = null;
+    }
+
+    if (recorderRef.current?.state === "recording") {
+      recorderRef.current.onstop = null;
+      recorderRef.current.stop();
+    }
+
+    recorderRef.current = null;
+    chunksRef.current = [];
+    recordedBytesRef.current = 0;
+
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+
+    if (audioContextRef.current) {
+      void audioContextRef.current.close();
+      audioContextRef.current = null;
+    }
+
+    analyserRef.current = null;
+    silenceStartRef.current = null;
+
+    setIsRecording(false);
+    setIsSessionActive(false);
+  }
+
+  function stopVoiceSession(message = "") {
+    sessionActiveRef.current = false;
+    busyRef.current = false;
+    playbackActiveRef.current = false;
+    interruptingRef.current = false;
+    playbackGenerationRef.current += 1;
+
+    releaseMicrophone();
+    window.speechSynthesis?.cancel();
+
+    streamAbortControllerRef.current?.abort();
+    streamAbortControllerRef.current = null;
+    voiceLiveSessionRef.current?.close();
+    voiceLiveSessionRef.current = null;
+
+    playbackSourcesRef.current.forEach((source) => {
+      try {
+        source.stop();
+      } catch {
+        // Already stopped.
+      }
+    });
+
+    playbackSourcesRef.current.clear();
+    playbackAnalyserRef.current = null;
+    playbackPendingRef.current = 0;
+    playbackDecodingRef.current = 0;
+    playbackStreamCompleteRef.current = false;
+    playbackNextTimeRef.current = 0;
+
+    if (playbackContextRef.current) {
+      void playbackContextRef.current.close();
+      playbackContextRef.current = null;
+    }
+
+    setSaaraState("idle");
+
+    if (message) {
+      setError(message);
+    }
+  }
+
+  function speakWithBrowserFallback(text: string): Promise<boolean> {
+    if (
+      typeof window === "undefined" ||
+      !window.speechSynthesis ||
+      typeof SpeechSynthesisUtterance === "undefined" ||
+      !text.trim()
+    ) {
+      return Promise.resolve(false);
+    }
+
+    return new Promise((resolve) => {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = /[\u0900-\u097F]/u.test(text) ? "hi-IN" : "en-IN";
+      utterance.rate = 0.96;
+
+      utterance.onend = () => {
+        playbackActiveRef.current = false;
+        resolve(true);
+      };
+
+      utterance.onerror = () => {
+        playbackActiveRef.current = false;
+        resolve(false);
+      };
+
+      window.speechSynthesis.cancel();
+      playbackActiveRef.current = true;
+      setSaaraState("speaking");
+      window.speechSynthesis.speak(utterance);
+    });
+  }
+
+  function interruptAssistantPlayback() {
+    if (
+      !busyRef.current ||
+      !playbackActiveRef.current ||
+      interruptingRef.current
+    ) {
+      return;
+    }
+
+    // Ignore audio chunks that were already being decoded when interruption began.
+    interruptingRef.current = true;
+    playbackGenerationRef.current += 1;
+    playbackActiveRef.current = false;
+
+    playbackStreamCompleteRef.current = true;
+    playbackPendingRef.current = 0;
+    playbackDecodingRef.current = 0;
+    playbackNextTimeRef.current =
+      playbackContextRef.current?.currentTime ?? 0;
+
+    playbackSourcesRef.current.forEach((source) => {
+      try {
+        source.stop();
+      } catch {
+        // Source may already have stopped.
+      }
+    });
+
+    playbackSourcesRef.current.clear();
+    window.speechSynthesis?.cancel();
+
+    const liveSession = voiceLiveSessionRef.current;
+
+    if (liveSession) {
+      const interruptSent = liveSession.interrupt();
+
+      if (!interruptSent) {
+        interruptingRef.current = false;
+      }
+    } else {
+      // The HTTP fallback is cancelled through its AbortController.
+      streamAbortControllerRef.current?.abort();
+      streamAbortControllerRef.current = null;
+      interruptingRef.current = false;
+    }
+
+    busyRef.current = false;
+    setSaaraState("listening");
+  }
+
+  function startUtteranceRecording() {
+    const stream = streamRef.current;
+
+    if (!stream || !sessionActiveRef.current || recorderRef.current) {
+      return;
+    }
+
+    // Recording is allowed during playback, but not while Saara is only thinking.
+    if (busyRef.current && !playbackActiveRef.current) {
+      return;
+    }
+
+    try {
+      const audioType = getSupportedAudioType();
+
+      const recorder = new MediaRecorder(
+        stream,
+        audioType ? { mimeType: audioType } : undefined,
+      );
+
+      chunksRef.current = [];
+      recordedBytesRef.current = 0;
+      recordingLimitReachedRef.current = false;
+      silenceStartRef.current = null;
+
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size <= 0) return;
+
+        const nextSize = recordedBytesRef.current + event.data.size;
+
+        if (nextSize > MAX_AUDIO_SIZE_BYTES) {
+          recordingLimitReachedRef.current = true;
+
+          if (recorder.state === "recording") {
+            recorder.stop();
+          }
+
+          return;
+        }
+
+        recordedBytesRef.current = nextSize;
+        chunksRef.current.push(event.data);
+      };
+
+      recorder.onstop = () => {
+        const audioBlob = new Blob(chunksRef.current, {
+          type: recorder.mimeType,
+        });
+
+        chunksRef.current = [];
+        recordedBytesRef.current = 0;
+        recorderRef.current = null;
+
+        if (!mountedRef.current || !sessionActiveRef.current) return;
+
+        setIsRecording(false);
+
+        if (recordingLimitReachedRef.current) {
+          recordingLimitReachedRef.current = false;
+          setError("Recording exceeded the 15 MB audio limit.");
+          setSaaraState("listening");
+          scheduleInactivityTimer();
+          return;
+        }
+
+        if (audioBlob.size === 0) {
+          setSaaraState("listening");
+          scheduleInactivityTimer();
+          return;
+        }
+
+        if (audioBlob.size > MAX_AUDIO_SIZE_BYTES) {
+          setError("Recording is too large. Please try again.");
+          setSaaraState("listening");
+          scheduleInactivityTimer();
+          return;
+        }
+
+        void submitVoice(audioBlob, recorder.mimeType);
+      };
+
+      recorder.start(250);
+
+      setIsRecording(true);
+      setSaaraState("listening");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to start audio recording.",
+      );
+
+      setSaaraState("listening");
+      scheduleInactivityTimer();
+    }
+  }
+
+  function monitorVoiceActivity() {
+    const analyser = analyserRef.current;
+
+    if (!analyser || !sessionActiveRef.current) return;
+
+    const buffer = new Float32Array(analyser.fftSize);
+
+    const monitor = () => {
+      if (!sessionActiveRef.current) return;
+
+      const canListenForBargeIn =
+        busyRef.current && playbackActiveRef.current;
+
+      // Keep the analyser running while Saara is speaking.
+      // Do not start recording while she is only thinking.
+      if (busyRef.current && !canListenForBargeIn) {
+        speechStartRef.current = null;
+        monitorFrameRef.current = requestAnimationFrame(monitor);
+        return;
+      }
+
+      analyser.getFloatTimeDomainData(buffer);
+
+      let sum = 0;
+
+      for (let i = 0; i < buffer.length; i++) {
+        sum += buffer[i] * buffer[i];
+      }
+
+      const rms = Math.sqrt(sum / buffer.length);
+      const now = performance.now();
+
+      if (rms > SPEECH_THRESHOLD) {
+        if (canListenForBargeIn) {
+          // Require sustained input to avoid reacting to brief noise.
+          if (speechStartRef.current === null) {
+            speechStartRef.current = now;
+          }
+
+          if (
+            now - speechStartRef.current >= SPEECH_START_CONFIRM_MS
+          ) {
+            clearInactivityTimer();
+            silenceStartRef.current = null;
+
+            // Start recording before stopping playback so the beginning
+            // of the user's interruption is captured.
+            if (!recorderRef.current) {
+              startUtteranceRecording();
+            }
+
+            if (
+              recorderRef.current &&
+              busyRef.current &&
+              playbackActiveRef.current
+            ) {
+              interruptAssistantPlayback();
+            }
+          }
+        } else {
+          // Normal user turn: retain the existing immediate recording behavior.
+          speechStartRef.current = null;
+          clearInactivityTimer();
+          silenceStartRef.current = null;
+
+          if (!recorderRef.current) {
+            startUtteranceRecording();
+          }
+        }
+      } else {
+        speechStartRef.current = null;
+
+        if (recorderRef.current?.state === "recording") {
+          if (silenceStartRef.current === null) {
+            silenceStartRef.current = now;
+          }
+
+          if (
+            now - silenceStartRef.current >= SPEECH_END_SILENCE_MS
+          ) {
+            const recorder = recorderRef.current;
+
+            silenceStartRef.current = null;
+
+            if (recorder?.state === "recording") {
+              setSaaraState("thinking");
+              recorder.stop();
+            }
+          }
+        } else if (!busyRef.current) {
+          scheduleInactivityTimerIfMissing();
+        }
+      }
+
+      monitorFrameRef.current = requestAnimationFrame(monitor);
+    };
+
+    monitorFrameRef.current = requestAnimationFrame(monitor);
+  }
+
+  function scheduleInactivityTimerIfMissing() {
+    if (
+      !sessionActiveRef.current ||
+      busyRef.current ||
+      inactivityTimerRef.current !== null
+    ) {
+      return;
+    }
+
+    scheduleInactivityTimer();
+  }
+
+  async function startVoiceSession() {
+    if (
+      sessionActiveRef.current ||
+      isInitializing ||
+      !conversationId
+    ) {
+      return;
+    }
+
+    try {
+      setError("");
+      setLatestReply("");
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error(
+          "Microphone access is unavailable. Use localhost or HTTPS.",
+        );
+      }
+
+      if (typeof MediaRecorder === "undefined") {
+        throw new Error("Your browser does not support audio recording.");
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      streamRef.current = stream;
+
+      const audioContext = new AudioContext();
+      audioContextRef.current = audioContext;
+
+      if (audioContext.state === "suspended") {
+        await audioContext.resume();
+      }
+
+      const source = audioContext.createMediaStreamSource(stream);
+      const analyser = audioContext.createAnalyser();
+
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.2;
+
+      source.connect(analyser);
+
+      analyserRef.current = analyser;
+
+      sessionActiveRef.current = true;
+      busyRef.current = false;
+      playbackActiveRef.current = false;
+      interruptingRef.current = false;
+
+      setIsSessionActive(true);
+      setIsRecording(false);
+      setSaaraState("listening");
+
+      scheduleInactivityTimer();
+      monitorVoiceActivity();
+    } catch (err) {
+      releaseMicrophone();
+
+      setSaaraState("idle");
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to activate Saara's microphone.",
+      );
+    }
+  }
+
+  function finishProgressivePlayback() {
+    if (
+      !playbackStreamCompleteRef.current ||
+      playbackPendingRef.current > 0 ||
+      playbackDecodingRef.current > 0
+    ) {
+      return;
+    }
+
+    if (!mountedRef.current || !sessionActiveRef.current) return;
+
+    busyRef.current = false;
+    playbackActiveRef.current = false;
+    streamAbortControllerRef.current = null;
+    setSaaraState("listening");
+    scheduleInactivityTimer();
+  }
+
+  async function playWebSocketAudio(audio: ArrayBuffer) {
+    if (
+      !mountedRef.current ||
+      !sessionActiveRef.current ||
+      interruptingRef.current
+    ) {
+      return;
+    }
+
+    const playbackGeneration = playbackGenerationRef.current;
+    playbackDecodingRef.current += 1;
+
+    try {
+      let context = playbackContextRef.current;
+
+      if (!context || context.state === "closed") {
+        context = new AudioContext();
+        playbackContextRef.current = context;
+      }
+
+      if (context.state === "suspended") {
+        await context.resume();
+      }
+
+      if (!playbackAnalyserRef.current) {
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.72;
+        analyser.connect(context.destination);
+        playbackAnalyserRef.current = analyser;
+      }
+
+      const audioBuffer = await context.decodeAudioData(audio.slice(0));
+
+      if (
+        !mountedRef.current ||
+        !sessionActiveRef.current ||
+        playbackGeneration !== playbackGenerationRef.current ||
+        interruptingRef.current
+      ) {
+        return;
+      }
+
+      const source = context.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(playbackAnalyserRef.current ?? context.destination);
+
+      const startAt = Math.max(
+        context.currentTime + 0.01,
+        playbackNextTimeRef.current,
+      );
+
+      playbackNextTimeRef.current = startAt + audioBuffer.duration;
+      playbackPendingRef.current += 1;
+      playbackSourcesRef.current.add(source);
+
+      source.onended = () => {
+        playbackSourcesRef.current.delete(source);
+        playbackPendingRef.current = Math.max(0, playbackPendingRef.current - 1);
+        finishProgressivePlayback();
+      };
+
+      playbackActiveRef.current = true;
+      source.start(startAt);
+      setSaaraState("speaking");
+    } catch (err) {
+      if (mountedRef.current && sessionActiveRef.current) {
+        setError(
+          err instanceof Error
+            ? `Unable to play Saara's audio: ${err.message}`
+            : "Unable to play Saara's audio response.",
+        );
+      }
+    } finally {
+      playbackDecodingRef.current = Math.max(0, playbackDecodingRef.current - 1);
+      finishProgressivePlayback();
+    }
+  }
+
+  async function submitVoice(audioBlob: Blob, mimeType: string) {
+    if (!conversationId || !sessionActiveRef.current) return;
+
+    busyRef.current = true;
+    clearInactivityTimer();
+    playbackPendingRef.current = 0;
+    playbackDecodingRef.current = 0;
+    playbackStreamCompleteRef.current = false;
+    playbackNextTimeRef.current = 0;
+
+    const controller = new AbortController();
+    streamAbortControllerRef.current = controller;
+
+    const extension = mimeType.includes("webm")
+      ? "webm"
+      : mimeType.includes("mp4")
+        ? "m4a"
+        : "wav";
+    const filename = `saara_recording.${extension}`;
+
+    try {
+      setSaaraState("thinking");
+      setError("");
+
+      if (!voiceLiveSessionRef.current) {
+        try {
+          voiceLiveSessionRef.current = await connectVoiceLive(
+            conversationId,
+            {
+              onMessage: (message) => {
+                if (!mountedRef.current || !sessionActiveRef.current) return;
+
+                if (
+                  message.type === "interrupted" ||
+                  message.type === "interrupt_acknowledged"
+                ) {
+                  interruptingRef.current = false;
+                  return;
+                }
+
+                if (
+                  message.type === "session_ready" &&
+                  typeof message.remaining_seconds === "number"
+                ) {
+                  setIsSessionExpired(message.remaining_seconds <= 0);
+                  setDailyUsageError("");
+                  return;
+                }
+
+                if (message.type === "session_expired") {
+                  setIsSessionExpired(true);
+                  stopVoiceSession(
+                    typeof message.detail === "string"
+                      ? message.detail
+                      : "Your 4-hour daily chat limit with Saara has ended. Come back tomorrow to continue.",
+                  );
+                  return;
+                }
+
+                if (message.type === "response") {
+                  if (typeof message.text === "string") {
+                    setLatestReply(message.text);
+                  }
+                  return;
+                }
+
+                if (message.type === "turn_complete") {
+                  if (message.remaining_seconds === 0) {
+                    setIsSessionExpired(true);
+                    stopVoiceSession(
+                      DAILY_VOICE_LIMIT_MESSAGE,
+                    );
+                  }
+                  playbackStreamCompleteRef.current = true;
+                  finishProgressivePlayback();
+                  return;
+                }
+
+                if (message.type === "error") {
+                  playbackStreamCompleteRef.current = true;
+                  setError(
+                    typeof message.detail === "string"
+                      ? message.detail
+                      : "Saara could not process your voice.",
+                  );
+                  finishProgressivePlayback();
+                }
+              },
+              onAudio: (audio) => {
+                void playWebSocketAudio(audio);
+              },
+              onClose: () => {
+                voiceLiveSessionRef.current = null;
+                interruptingRef.current = false;
+                if (
+                  mountedRef.current &&
+                  sessionActiveRef.current &&
+                  busyRef.current
+                ) {
+                  playbackStreamCompleteRef.current = true;
+                  setError("Saara's live connection closed. Please speak again.");
+                  finishProgressivePlayback();
+                }
+              },
+            },
+          );
+        } catch (connectionError) {
+          console.warn(
+            "Saara live voice connection unavailable; using HTTP fallback.",
+            connectionError,
+          );
+          await streamVoiceAudio(conversationId, audioBlob, filename, {
+            signal: controller.signal,
+            onEvent: async (event) => {
+              if (!mountedRef.current || !sessionActiveRef.current) return;
+
+              if (event.type === "metadata") return;
+
+              if (event.type === "complete") {
+                setLatestReply(event.reply);
+                if (event.remaining_seconds === 0) {
+                  setIsSessionExpired(true);
+                  stopVoiceSession(
+                    DAILY_VOICE_LIMIT_MESSAGE,
+                  );
+                }
+                if (!event.audio_available) {
+                  const played = await speakWithBrowserFallback(event.reply);
+                  if (controller.signal.aborted) return;
+
+                  if (!played) {
+                    setError(
+                      "Saara replied in text, but audio is temporarily unavailable.",
+                    );
+                  }
+                }
+                playbackStreamCompleteRef.current = true;
+                finishProgressivePlayback();
+                return;
+              }
+
+              if (event.type !== "audio") return;
+
+              const playbackGeneration = playbackGenerationRef.current;
+
+              let context = playbackContextRef.current;
+              if (!context || context.state === "closed") {
+                context = new AudioContext();
+                playbackContextRef.current = context;
+              }
+              if (context.state === "suspended") await context.resume();
+
+              if (!playbackAnalyserRef.current) {
+                const analyser = context.createAnalyser();
+                analyser.fftSize = 1024;
+                analyser.smoothingTimeConstant = 0.72;
+                analyser.connect(context.destination);
+                playbackAnalyserRef.current = analyser;
+              }
+
+              const binary = atob(event.audio);
+              const bytes = new Uint8Array(binary.length);
+              for (let index = 0; index < binary.length; index++) {
+                bytes[index] = binary.charCodeAt(index);
+              }
+
+              playbackDecodingRef.current += 1;
+              try {
+                const audioBuffer = await context.decodeAudioData(
+                  bytes.buffer.slice(0),
+                );
+
+                if (
+                  !mountedRef.current ||
+                  !sessionActiveRef.current ||
+                  playbackGeneration !== playbackGenerationRef.current
+                ) {
+                  return;
+                }
+
+                const source = context.createBufferSource();
+                source.buffer = audioBuffer;
+                source.connect(
+                  playbackAnalyserRef.current ?? context.destination,
+                );
+                const startAt = Math.max(
+                  context.currentTime + 0.01,
+                  playbackNextTimeRef.current,
+                );
+                playbackNextTimeRef.current = startAt + audioBuffer.duration;
+                playbackPendingRef.current += 1;
+                playbackSourcesRef.current.add(source);
+                source.onended = () => {
+                  playbackSourcesRef.current.delete(source);
+                  playbackPendingRef.current = Math.max(
+                    0,
+                    playbackPendingRef.current - 1,
+                  );
+                  finishProgressivePlayback();
+                };
+                playbackActiveRef.current = true;
+                source.start(startAt);
+                setSaaraState("speaking");
+              } finally {
+                playbackDecodingRef.current = Math.max(
+                  0,
+                  playbackDecodingRef.current - 1,
+                );
+                finishProgressivePlayback();
+              }
+            },
+          });
+
+          if (!controller.signal.aborted) {
+            playbackStreamCompleteRef.current = true;
+            finishProgressivePlayback();
+          }
+          return;
+        }
+      }
+
+      await voiceLiveSessionRef.current.sendAudio(
+        audioBlob,
+        filename,
+        eterniaPageContext,
+      );
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        !sessionActiveRef.current
+      ) {
+        return;
+      }
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Saara could not process your voice.",
+      );
+      if (
+        err instanceof Error &&
+        err.message.toLowerCase().includes("daily chat limit")
+      ) {
+        setIsSessionExpired(true);
+        stopVoiceSession(DAILY_VOICE_LIMIT_MESSAGE);
+        return;
+      }
+      playbackStreamCompleteRef.current = true;
+      busyRef.current = false;
+      setSaaraState("listening");
+    } finally {
+      if (streamAbortControllerRef.current === controller) {
+        streamAbortControllerRef.current = null;
+      }
+    }
+  }
+
+  function toggleVoiceSession() {
+    if (sessionActiveRef.current) {
+      stopVoiceSession();
+    } else {
+      void startVoiceSession();
+    }
+  }
+
+  const stateLabel: Record<SaaraState, string> = {
+    idle: "Ready to talk",
+    listening: "Listening",
+    thinking: "Saara is thinking",
+    speaking: "Saara is speaking",
+  };
+  const statusText = isInitializing
+    ? "Preparing your experience"
+    : isLoadingDailyUsage
+      ? "Checking daily chat availability"
+      : dailyUsageError
+        ? "Daily chat availability unknown"
+        : isSessionExpired
+          ? "Daily chat limit reached"
+          : !conversationId
+            ? "Connection unavailable"
+            : stateLabel[saaraState];
+  const descriptionText = isSessionExpired
+    ? DAILY_VOICE_LIMIT_MESSAGE
+    : dailyUsageError
+      ? "Please retry the daily limit check before starting a voice session."
+      : isSessionActive
+        ? saaraState === "thinking"
+          ? "Give me a moment. I'm thinking."
+          : saaraState === "speaking"
+            ? "I'm speaking. You can interrupt me."
+            : "Speak naturally. I'm listening and ready to respond."
+        : "Start a conversation with me. Just speak, and I'll respond.";
+
+  return (
+    <main
+      ref={screenRef}
+      className={`saara-screen ${isCompact ? "compact" : "expanded"}`}
+    >
+      {showOnboarding && user && (
+        <OnboardingModal
+          userId={user.id}
+          displayName={displayName}
+          onComplete={() => setShowOnboarding(false)}
+        />
+      )}
+
+      <button
+        type="button"
+        className="saara-window-toggle"
+        onClick={() => setIsCompact((current) => !current)}
+        aria-label={isCompact ? "Expand Saara" : "Minimize Saara"}
+        title={isCompact ? "Expand Saara" : "Minimize Saara"}
+      >
+        {isCompact ? "↗" : "−"}
+      </button>
+
+      <header className="saara-brand">
+        <div className="saara-brand-name">
+          SAARA<span>.</span>
+        </div>
+        <div className="saara-brand-caption">YOUR AI COMPANION</div>
+
+        {user && (
+          <button
+            type="button"
+            className="saara-memory-settings"
+            onClick={() => void openMemorySettings()}
+            disabled={isLoadingMemoryConsent || showOnboarding}
+            title={
+              memoryConsentError ||
+              "Manage whether Saara can use long-term memory"
+            }
+          >
+            {isLoadingMemoryConsent
+              ? "Loading memory settings..."
+              : memoryConsent
+                ? "Memory settings"
+                : "Retry memory settings"}
+          </button>
+        )}
+
+        {memoryConsentError && (
+          <span className="saara-memory-settings-error" role="status">
+            {memoryConsentError}
+          </span>
+        )}
+      </header>
+
+      {!showOnboarding &&
+        memoryConsent &&
+        (!memoryConsent.decided || showMemorySettings) && (
+          <MemoryConsentModal
+            consent={memoryConsent}
+            onClose={() => setShowMemorySettings(false)}
+            onSaved={(updatedConsent) => {
+              setMemoryConsent(updatedConsent);
+              setShowMemorySettings(false);
+            }}
+          />
+        )}
+
+      <style>{`
+        .saara-voice-visual {
+          width: min(72vw, 360px);
+          aspect-ratio: 1;
+          display: grid;
+          place-items: center;
+          position: relative;
+          margin: 0 auto 2rem;
+          isolation: isolate;
+        }
+        .saara-voice-orb {
+          width: 54%;
+          aspect-ratio: 1;
+          border-radius: 50%;
+          position: relative;
+          background: radial-gradient(circle at 34% 28%, #ffffff 0%, #d9f4ff 8%, #76c9f5 28%, #4488e8 52%, #7254d8 75%, #30245f 100%);
+          box-shadow: 0 0 35px rgba(92, 165, 255, .34), 0 0 85px rgba(111, 85, 220, .22), inset -15px -18px 30px rgba(23, 22, 83, .28), inset 10px 12px 24px rgba(255,255,255,.55);
+          transition: transform .35s ease, filter .35s ease;
+          animation: saara-orb-float 5s ease-in-out infinite;
+        }
+        .saara-voice-orb::before, .saara-voice-orb::after {
+          content: "";
+          position: absolute;
+          inset: -17%;
+          border-radius: 50%;
+          border: 1px solid rgba(119, 183, 255, .32);
+          transform: rotateX(68deg) rotateZ(-22deg);
+          animation: saara-orb-ring 9s linear infinite;
+        }
+        .saara-voice-orb::after {
+          inset: -29%;
+          border-color: rgba(165, 139, 255, .22);
+          transform: rotateX(68deg) rotateZ(38deg);
+          animation-duration: 13s;
+          animation-direction: reverse;
+        }
+        .saara-voice-visual.listening .saara-voice-orb { transform: scale(1.07); filter: saturate(1.18); }
+        .saara-voice-visual.thinking .saara-voice-orb { animation-duration: 1.8s; filter: hue-rotate(24deg) saturate(1.25); }
+        .saara-voice-visual.speaking .saara-voice-orb { animation-duration: 1.1s; transform: scale(1.12); filter: brightness(1.12) saturate(1.35); }
+        .saara-voice-orb-core {
+          position: absolute;
+          inset: 19%;
+          border-radius: 50%;
+          background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.9), rgba(196,231,255,.24) 38%, rgba(92,102,220,.08) 72%);
+          filter: blur(2px);
+        }
+        .saara-voice-ripple {
+          position: absolute;
+          inset: 5%;
+          border-radius: 50%;
+          border: 1px solid rgba(112, 178, 255, .24);
+          animation: saara-ripple 3.2s ease-out infinite;
+        }
+        .saara-voice-visual.speaking .saara-voice-ripple,
+        .saara-voice-visual.listening .saara-voice-ripple { animation-duration: 1.5s; }
+        .saara-voice-ripple:nth-child(2) { animation-delay: 1.6s; }
+        @keyframes saara-orb-float { 0%,100% { translate: 0 0; } 50% { translate: 0 -9px; } }
+        @keyframes saara-orb-ring { to { rotate: 360deg; } }
+        @keyframes saara-ripple { 0% { transform: scale(.72); opacity: .65; } 100% { transform: scale(1.45); opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) {
+          .saara-voice-orb, .saara-voice-orb::before, .saara-voice-orb::after, .saara-ripple { animation: none !important; }
+        }
+      `}</style>
+
+      <section className="saara-experience">
+        <div className={`saara-voice-visual ${saaraState}`} aria-hidden="true">
+          <div className="saara-voice-ripple" />
+          <div className="saara-voice-ripple" />
+          <div className="saara-voice-orb">
+            <div className="saara-voice-orb-core" />
+          </div>
+        </div>
+
+        <h1 className="saara-heading">I’m Saara.</h1>
+
+        <div className={`saara-status ${saaraState}`} aria-live="polite">
+          <span className="saara-status-indicator" />
+          <span>{statusText}</span>
+        </div>
+
+        <p className="saara-description">{descriptionText}</p>
+
+        {dailyUsageError && (
+          <button
+            type="button"
+            className="saara-session-button speak"
+            onClick={() => {
+              setDailyUsageError("");
+              setIsLoadingDailyUsage(true);
+              void getDailyVoiceUsage()
+                .then((usage) => {
+                  const remaining = Math.max(
+                    0,
+                    Math.floor(usage.remaining_seconds),
+                  );
+                  setIsSessionExpired(
+                    usage.is_limit_reached || remaining === 0,
+                  );
+                })
+                .catch((retryError) => {
+                  console.error(
+                    "Unable to retry daily Saara voice usage:",
+                    retryError,
+                  );
+                  setDailyUsageError(
+                    "Daily chat availability could not be checked. Try again.",
+                  );
+                })
+                .finally(() => setIsLoadingDailyUsage(false));
+            }}
+          >
+            Retry daily limit check
+          </button>
+        )}
+
+        <button
+          className={`saara-session-button ${
+            isSessionActive ? "stop" : "speak"
+          }`}
+          onClick={toggleVoiceSession}
+          disabled={
+            isInitializing ||
+            isLoadingDailyUsage ||
+            Boolean(dailyUsageError) ||
+            !conversationId ||
+            isSessionExpired
+          }
+          aria-label={
+            isSessionActive ? "Stop session" : "Start speaking with Saara"
+          }
+          title={isSessionActive ? "Stop session" : "Speak with Saara"}
+        >
+          {isSessionActive ? (
+            <>
+              <span className="saara-stop-icon" aria-hidden="true" />
+              Stop Session
+            </>
+          ) : (
+            <>
+              <svg
+                className="saara-mic-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect
+                  x="9"
+                  y="2"
+                  width="6"
+                  height="13"
+                  rx="3"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                />
+                <path
+                  d="M5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+              </svg>
+              Speak
+            </>
+          )}
+        </button>
+
+        {error && (
+          <p className="saara-error" role="alert">
+            {error}
+          </p>
+        )}
+
+        {latestReply && (
+          <p className="saara-reply" aria-live="polite">
+            {latestReply}
+          </p>
+        )}
+      </section>
+
+      <footer className="saara-footer">
+        <span />
+        POWERED BY ETERNIA
+        <span />
+      </footer>
+    </main>
+  );
+}

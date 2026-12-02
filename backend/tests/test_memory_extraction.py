@@ -1,0 +1,255 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+import app.services.memory_extraction_service as extraction_module
+from app.services.memory_service import MemoryService
+
+
+class FakeMemoryRepository:
+    def __init__(self, records_by_user):
+        self.records_by_user = records_by_user
+
+    async def list_memories(self, user_id, skip=0, limit=50):
+        records = self.records_by_user.get(user_id, [])
+        return records[skip:skip + limit], len(records)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("state_field,state", [
+    ("consent_status", "proposed"),
+    ("consent_status", "approved"),
+    ("approval_status", "proposed"),
+    ("approval_status", "approved"),
+])
+async def test_existing_pending_or_approved_memory_is_detected(
+    state_field,
+    state,
+):
+    repository = FakeMemoryRepository({
+        "user-A": [{
+            "content": "The user prefers concise explanations.",
+            state_field: state,
+        }]
+    })
+    service = MemoryService(repository=repository)
+
+    result = await service.has_existing_memory(
+        "user-A",
+        "  THE USER!   PREFERS concise explanations?  ",
+    )
+
+    assert result is True
+
+
+@pytest.mark.anyio
+async def test_rejected_memory_can_be_proposed_again():
+    repository = FakeMemoryRepository({
+        "user-A": [{
+            "content": "The user prefers concise explanations.",
+            "consent_status": "rejected",
+        }]
+    })
+    service = MemoryService(repository=repository)
+
+    assert await service.has_existing_memory(
+        "user-A",
+        "The user prefers concise explanations.",
+    ) is False
+
+
+@pytest.mark.anyio
+async def test_memory_duplicate_check_is_user_scoped():
+    repository = FakeMemoryRepository({
+        "user-A": [{
+            "content": "The user prefers concise explanations.",
+            "consent_status": "approved",
+        }],
+        "user-B": [],
+    })
+    service = MemoryService(repository=repository)
+
+    assert await service.has_existing_memory(
+        "user-A",
+        "The user prefers concise explanations.",
+    ) is True
+
+    assert await service.has_existing_memory(
+        "user-B",
+        "The user prefers concise explanations.",
+    ) is False
+
+
+@pytest.mark.anyio
+async def test_duplicate_check_paginates_all_active_memories():
+    records = [
+        {
+            "content": f"Existing preference number {index}",
+            "consent_status": "approved",
+        }
+        for index in range(105)
+    ]
+    repository = FakeMemoryRepository({"user-A": records})
+    service = MemoryService(repository=repository)
+
+    assert await service.has_existing_memory(
+        "user-A",
+        "Existing preference number 104",
+    ) is True
+
+
+def _fake_groq_client(candidates=None):
+    candidate = {
+        "content": "The user prefers concise explanations.",
+        "category": "preference",
+        "confidence": 0.95,
+        "evidence": "I prefer concise explanations.",
+    }
+    if candidates is None:
+        candidates = [candidate]
+
+    class FakeCompletions:
+        async def create(self, **kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content=json.dumps({
+                            "memories": candidates,
+                        }))
+                    )
+                ]
+            )
+
+    return SimpleNamespace(
+        chat=SimpleNamespace(completions=FakeCompletions())
+    )
+
+
+@pytest.mark.anyio
+async def test_extraction_skips_existing_memory_proposal(monkeypatch):
+    monkeypatch.setattr(
+        extraction_module,
+        "get_groq_client",
+        _fake_groq_client,
+    )
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_memory_consent",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_existing_memory",
+        AsyncMock(return_value=True),
+    )
+    propose = AsyncMock()
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "propose_memory",
+        propose,
+    )
+
+    result = await extraction_module.memory_extraction_service.extract_and_propose(
+        user_id="user-A",
+        conversation_history=[
+            {
+                "role": "user",
+                "content": "I prefer concise explanations.",
+            }
+        ],
+    )
+
+    assert result == []
+    propose.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_extraction_still_proposes_new_memory(monkeypatch):
+    monkeypatch.setattr(
+        extraction_module,
+        "get_groq_client",
+        _fake_groq_client,
+    )
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_memory_consent",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_existing_memory",
+        AsyncMock(return_value=False),
+    )
+
+    expected = {
+        "id": "proposal-1",
+        "content": "The user prefers concise explanations.",
+    }
+    propose = AsyncMock(return_value=expected)
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "propose_memory",
+        propose,
+    )
+
+    result = await extraction_module.memory_extraction_service.extract_and_propose(
+        user_id="user-A",
+        conversation_history=[
+            {
+                "role": "user",
+                "content": "I prefer concise explanations.",
+            }
+        ],
+    )
+
+    assert result == [expected]
+    propose.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_extraction_skips_punctuation_and_case_duplicate_candidates(
+    monkeypatch,
+):
+    candidates = [
+        {
+            "content": "I prefer concise explanations.",
+            "category": "preference",
+            "confidence": 0.95,
+        },
+        {
+            "content": "I PREFER concise explanations!",
+            "category": "preference",
+            "confidence": 0.9,
+        },
+    ]
+    monkeypatch.setattr(
+        extraction_module,
+        "get_groq_client",
+        lambda: _fake_groq_client(candidates),
+    )
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_memory_consent",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_existing_memory",
+        AsyncMock(return_value=False),
+    )
+    propose = AsyncMock(return_value={"id": "proposal-1"})
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "propose_memory",
+        propose,
+    )
+
+    result = await extraction_module.memory_extraction_service.extract_and_propose(
+        user_id="user-A",
+        conversation_history=[{"role": "user", "content": "I prefer concise explanations."}],
+    )
+
+    assert result == [{"id": "proposal-1"}]
+    propose.assert_awaited_once()
