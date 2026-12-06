@@ -1,6 +1,6 @@
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -115,6 +115,30 @@ async def test_automatic_memory_save_requires_consent():
     repository.create_memory.assert_not_awaited()
 
 
+@pytest.mark.anyio
+async def test_extraction_skips_groq_without_memory_consent(monkeypatch):
+    get_client = Mock()
+    monkeypatch.setattr(extraction_module, "get_groq_client", get_client)
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_memory_consent",
+        AsyncMock(return_value=False),
+    )
+
+    result = await extraction_module.memory_extraction_service.extract_and_save(
+        user_id="user-A",
+        conversation_history=[
+            {
+                "role": "user",
+                "content": "Please remember that I prefer concise explanations.",
+            }
+        ],
+    )
+
+    assert result == []
+    get_client.assert_not_called()
+
+
 def _fake_groq_client(candidates=None, captured=None):
     candidate = {
         "content": "The user prefers concise explanations.",
@@ -221,10 +245,11 @@ async def test_extraction_uses_only_two_recent_user_messages(monkeypatch):
 
 @pytest.mark.anyio
 async def test_extraction_saves_new_memory_after_consent(monkeypatch):
+    captured = {}
     monkeypatch.setattr(
         extraction_module,
         "get_groq_client",
-        _fake_groq_client,
+        lambda: _fake_groq_client(captured=captured),
     )
     monkeypatch.setattr(
         extraction_module.memory_service,
@@ -253,12 +278,25 @@ async def test_extraction_saves_new_memory_after_consent(monkeypatch):
         conversation_history=[
             {
                 "role": "user",
-                "content": "I prefer concise explanations.",
+                "content": (
+                    "Please remember that I prefer concise explanations."
+                ),
             }
         ],
     )
 
     assert result == [expected]
+    extraction_prompt = captured["messages"][0]["content"]
+    extraction_input = captured["messages"][1]["content"]
+    assert (
+        "Prioritize durable details the user explicitly asks Saara to remember"
+        in extraction_prompt
+    )
+    assert (
+        "A request to remember does not grant memory consent"
+        in " ".join(extraction_prompt.split())
+    )
+    assert "Please remember that I prefer concise explanations." in extraction_input
     save.assert_awaited_once()
     assert save.await_args.kwargs["evidence"]["capture_method"] == (
         "automatic_extraction"

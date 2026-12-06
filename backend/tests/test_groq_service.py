@@ -103,6 +103,44 @@ def test_voice_prompt_requests_natural_spoken_cadence():
     assert "one or two short sentences, under" in prompt
 
 
+@pytest.mark.parametrize("response_language", ["en", "hinglish", "hi"])
+def test_memory_request_prompt_avoids_fabricated_privacy_refusals(
+    response_language,
+):
+    user_request = "Please remember that I prefer concise explanations."
+    messages = prepare_generation_messages(
+        history=[{"role": "user", "content": user_request}],
+        mode=ConversationMode.LISTEN,
+        memory_context="The user prefers concise explanations.",
+        response_language=response_language,
+    )
+    prompt = messages[0]["content"]
+    normalized_prompt = " ".join(prompt.split())
+
+    assert messages[-1] == {"role": "user", "content": user_request}
+    assert (
+        "acknowledge the request warmly in the active language"
+        in normalized_prompt
+    )
+    assert (
+        "Use feminine first-person grammar in Hindi or Hinglish"
+        in normalized_prompt
+    )
+    assert "Never invent a privacy-policy refusal" in normalized_prompt
+    assert "direct the user to keep their own records" in normalized_prompt
+    assert "available only through Eternia" in normalized_prompt
+    assert (
+        "Do not claim a detail was saved permanently unless a system result"
+        in normalized_prompt
+    )
+    assert (
+        "A new request to remember something does not mean it is already saved"
+        in normalized_prompt
+    )
+    assert "I cannot save personal details" not in normalized_prompt
+    assert "Aap apne records mein hi rakhein" not in normalized_prompt
+
+
 def test_language_specific_prompts_keep_script_and_feminine_voice_locked():
     english_prompt = " ".join(
         build_system_prompt(
