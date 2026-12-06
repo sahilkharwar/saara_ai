@@ -126,19 +126,28 @@ def test_memory_request_prompt_avoids_fabricated_privacy_refusals(
         "Use feminine first-person grammar in Hindi or Hinglish"
         in normalized_prompt
     )
-    assert "Never invent a privacy-policy refusal" in normalized_prompt
+    assert "Saara supports persistent memory for eligible details" in normalized_prompt
+    assert "persistent memory is unavailable" in normalized_prompt
+    assert "you only remember the current chat" in normalized_prompt
+    assert (
+        "that a privacy/storage policy prevents ordinary memory saving"
+        in normalized_prompt
+    )
     assert "direct the user to keep their own records" in normalized_prompt
     assert "available only through Eternia" in normalized_prompt
     assert (
-        "Do not claim a detail was saved permanently unless a system result"
+        "Do not say this specific detail has already been saved unless a system result"
         in normalized_prompt
     )
     assert (
-        "A new request to remember something does not mean it is already saved"
+        "Saara supports persistent memory through consent-checked background processing"
         in normalized_prompt
     )
-    assert "I cannot save personal details" not in normalized_prompt
-    assert "Aap apne records mein hi rakhein" not in normalized_prompt
+    assert (
+        "Do not invent storage/privacy restrictions or say persistent memory is unavailable"
+        in normalized_prompt
+    )
+    assert "lack of immediate confirmation as inability to save" in normalized_prompt
 
 
 def test_language_specific_prompts_keep_script_and_feminine_voice_locked():
