@@ -181,3 +181,41 @@ async def test_mongodb_duplicate_archiving_marks_record_inactive():
         "content": "Same fact!",
     }
     assert updates["is_active"] is False
+
+
+@pytest.mark.anyio
+async def test_automatically_extracted_memory_is_saved_as_approved():
+    class FakeDocumentRepository:
+        def __init__(self):
+            self.document = None
+
+        async def insert_one(self, collection, document):
+            self.document = (collection, document)
+            return {"id": "memory-1", **document}
+
+    document_repository = FakeDocumentRepository()
+    repository = MemoryRepository(
+        document_repository=document_repository,
+        database_provider="supabase",
+    )
+
+    memory = await repository.create_memory(
+        user_id="user-a",
+        content="The user prefers concise explanations.",
+        category="preference",
+        source="conversation",
+        evidence={
+            "source": "conversation",
+            "capture_method": "automatic_extraction",
+        },
+        confidence=0.95,
+    )
+
+    collection, document = document_repository.document
+    assert collection == "memories"
+    assert document["consent_status"] == "approved"
+    assert document["approved"] is True
+    assert document["status"] == "active"
+    assert document["evidence"]["capture_method"] == "automatic_extraction"
+    assert document["confidence"] == 0.95
+    assert memory["id"] == "memory-1"

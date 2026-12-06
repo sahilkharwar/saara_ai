@@ -100,7 +100,22 @@ async def test_duplicate_check_paginates_all_active_memories():
     ) is True
 
 
-def _fake_groq_client(candidates=None):
+@pytest.mark.anyio
+async def test_automatic_memory_save_requires_consent():
+    repository = SimpleNamespace(create_memory=AsyncMock())
+    service = MemoryService(repository=repository)
+    service.has_memory_consent = AsyncMock(return_value=False)
+
+    with pytest.raises(PermissionError, match="Memory consent is required"):
+        await service.save_extracted_memory(
+            user_id="user-A",
+            content="The user prefers concise explanations.",
+        )
+
+    repository.create_memory.assert_not_awaited()
+
+
+def _fake_groq_client(candidates=None, captured=None):
     candidate = {
         "content": "The user prefers concise explanations.",
         "category": "preference",
@@ -112,6 +127,8 @@ def _fake_groq_client(candidates=None):
 
     class FakeCompletions:
         async def create(self, **kwargs):
+            if captured is not None:
+                captured.update(kwargs)
             return SimpleNamespace(
                 choices=[
                     SimpleNamespace(
@@ -144,14 +161,14 @@ async def test_extraction_skips_existing_memory_proposal(monkeypatch):
         "has_existing_memory",
         AsyncMock(return_value=True),
     )
-    propose = AsyncMock()
+    save = AsyncMock()
     monkeypatch.setattr(
         extraction_module.memory_service,
-        "propose_memory",
-        propose,
+        "save_extracted_memory",
+        save,
     )
 
-    result = await extraction_module.memory_extraction_service.extract_and_propose(
+    result = await extraction_module.memory_extraction_service.extract_and_save(
         user_id="user-A",
         conversation_history=[
             {
@@ -162,11 +179,48 @@ async def test_extraction_skips_existing_memory_proposal(monkeypatch):
     )
 
     assert result == []
-    propose.assert_not_awaited()
+    save.assert_not_awaited()
 
 
 @pytest.mark.anyio
-async def test_extraction_still_proposes_new_memory(monkeypatch):
+async def test_extraction_uses_only_two_recent_user_messages(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        extraction_module,
+        "get_groq_client",
+        lambda: _fake_groq_client(captured=captured),
+    )
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_memory_consent",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_existing_memory",
+        AsyncMock(return_value=True),
+    )
+
+    await extraction_module.memory_extraction_service.extract_and_save(
+        user_id="user-A",
+        conversation_history=[
+            {"role": "user", "content": "An old durable fact."},
+            {"role": "assistant", "content": "Assistant text is not evidence."},
+            {"role": "user", "content": "A recent durable fact."},
+            {"role": "user", "content": "I prefer concise explanations."},
+        ],
+    )
+
+    extraction_input = captured["messages"][1]["content"]
+    assert "An old durable fact." not in extraction_input
+    assert "Assistant text is not evidence." not in extraction_input
+    assert "A recent durable fact." in extraction_input
+    assert "I prefer concise explanations." in extraction_input
+    assert captured["max_completion_tokens"] == 384
+
+
+@pytest.mark.anyio
+async def test_extraction_saves_new_memory_after_consent(monkeypatch):
     monkeypatch.setattr(
         extraction_module,
         "get_groq_client",
@@ -187,14 +241,14 @@ async def test_extraction_still_proposes_new_memory(monkeypatch):
         "id": "proposal-1",
         "content": "The user prefers concise explanations.",
     }
-    propose = AsyncMock(return_value=expected)
+    save = AsyncMock(return_value=expected)
     monkeypatch.setattr(
         extraction_module.memory_service,
-        "propose_memory",
-        propose,
+        "save_extracted_memory",
+        save,
     )
 
-    result = await extraction_module.memory_extraction_service.extract_and_propose(
+    result = await extraction_module.memory_extraction_service.extract_and_save(
         user_id="user-A",
         conversation_history=[
             {
@@ -205,7 +259,10 @@ async def test_extraction_still_proposes_new_memory(monkeypatch):
     )
 
     assert result == [expected]
-    propose.assert_awaited_once()
+    save.assert_awaited_once()
+    assert save.await_args.kwargs["evidence"]["capture_method"] == (
+        "automatic_extraction"
+    )
 
 
 @pytest.mark.anyio
@@ -239,17 +296,17 @@ async def test_extraction_skips_punctuation_and_case_duplicate_candidates(
         "has_existing_memory",
         AsyncMock(return_value=False),
     )
-    propose = AsyncMock(return_value={"id": "proposal-1"})
+    save = AsyncMock(return_value={"id": "memory-1"})
     monkeypatch.setattr(
         extraction_module.memory_service,
-        "propose_memory",
-        propose,
+        "save_extracted_memory",
+        save,
     )
 
-    result = await extraction_module.memory_extraction_service.extract_and_propose(
+    result = await extraction_module.memory_extraction_service.extract_and_save(
         user_id="user-A",
         conversation_history=[{"role": "user", "content": "I prefer concise explanations."}],
     )
 
-    assert result == [{"id": "proposal-1"}]
-    propose.assert_awaited_once()
+    assert result == [{"id": "memory-1"}]
+    save.assert_awaited_once()

@@ -1,7 +1,18 @@
 
+import logging
+
 import pytest
 
 from app.services import voice_service
+
+
+def test_extract_ready_speech_emits_a_short_natural_clause():
+    ready_text, remainder = voice_service._extract_ready_speech(
+        "That sounds really good, and I think so."
+    )
+
+    assert ready_text == "That sounds really good,"
+    assert remainder == "and I think so."
 
 
 @pytest.fixture
@@ -94,6 +105,103 @@ def test_response_language_respects_latest_explicit_preference():
     )
 
 
+@pytest.mark.parametrize(
+    ("history", "transcript", "expected_language"),
+    [
+        (
+            [
+                {"role": "user", "content": "I want to keep chatting in English."},
+                {"role": "assistant", "content": "Of course, I can help."},
+            ],
+            "Mujhe coffee chahiye.",
+            "en",
+        ),
+        (
+            [
+                {
+                    "role": "user",
+                    "content": "\u092e\u0941\u091d\u0947 \u0906\u091c "
+                    "\u0915\u093e\u092e \u0915\u0947 \u092c\u093e\u0926 "
+                    "\u091a\u093e\u092f \u092a\u0940\u0928\u0940 \u0939\u0948\u0964",
+                },
+                {
+                    "role": "assistant",
+                    "content": "\u092e\u0948\u0902 \u092f\u0939\u093e\u0901 "
+                    "\u0939\u0942\u0901\u0964",
+                },
+            ],
+            "Okay, sounds good.",
+            "hi",
+        ),
+        (
+            [
+                {
+                    "role": "user",
+                    "content": "\u092e\u0941\u091d\u0947 \u0939\u093f\u0902\u0926\u0940 "
+                    "\u092e\u0947\u0902 \u092c\u093e\u0924 \u0915\u0930\u0928\u0940 "
+                    "\u0939\u0948\u0964",
+                },
+                {
+                    "role": "assistant",
+                    "content": "Hello, I can help with that.",
+                },
+            ],
+            "Okay.",
+            "hi",
+        ),
+        (
+            [
+                {"role": "user", "content": "Mera naam Sahil hai."},
+                {"role": "assistant", "content": "Main yahin hoon."},
+            ],
+            "Yes, that helps.",
+            "hinglish",
+        ),
+        (
+            [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello, I'm here."},
+            ],
+            "\u0928\u092e\u0938\u094d\u0924\u0947",
+            "en",
+        ),
+    ],
+)
+def test_response_language_stays_locked_without_explicit_switch(
+    history,
+    transcript,
+    expected_language,
+):
+    assert (
+        voice_service.resolve_response_language(transcript, history)
+        == expected_language
+    )
+
+
+def test_explicit_language_switch_overrides_the_conversation_lock():
+    history = [
+        {
+            "role": "user",
+            "content": "\u092e\u0941\u091d\u0947 "
+            "\u0939\u093f\u0902\u0926\u0940 \u092e\u0947\u0902 "
+            "\u092c\u093e\u0924 \u0915\u0930\u0928\u0940 \u0939\u0948\u0964",
+        },
+        {
+            "role": "assistant",
+            "content": "\u092e\u0948\u0902 \u0906\u092a\u0915\u0940 "
+            "\u092e\u0926\u0926 \u0915\u0930\u0942\u0901\u0917\u0940\u0964",
+        },
+    ]
+
+    assert (
+        voice_service.resolve_response_language(
+            "Switch to English please.",
+            history,
+        )
+        == "en"
+    )
+
+
 @pytest.mark.anyio
 async def test_stream_voice_turn_emits_metadata_audio_and_complete(
     mock_stream_dependencies,
@@ -135,6 +243,36 @@ async def test_stream_voice_turn_emits_metadata_audio_and_complete(
     assert events[-1]["audio_available"] is True
     assert events[-1]["audio_failures"] == 0
     assert events[-1]["audio_format"] == "wav"
+
+
+@pytest.mark.anyio
+async def test_stream_voice_turn_logs_stage_timings(
+    mock_stream_dependencies,
+    caplog,
+):
+    caplog.set_level(logging.INFO, logger="app.services.voice_service")
+
+    async for _ in voice_service.stream_voice_turn(
+        audio_data=b"fake-input-audio",
+        filename="test.wav",
+        content_type="audio/wav",
+    ):
+        pass
+
+    for metric in (
+        "stage=transcription",
+        "stage=memory_context_lookup",
+        "stage=identity_context_lookup",
+        "stage=acoustic_analysis",
+        "stage=pre_llm_ready",
+        "time_to_first_text_ms=",
+        "stage=enqueue_duration",
+        "stage=segment_wait",
+        "stage=tts_chunk_synthesis",
+        "time_to_first_tts_audio_ms=",
+        "progressive voice turn finished: duration_ms=",
+    ):
+        assert metric in caplog.text
 
 
 @pytest.mark.anyio
@@ -190,7 +328,14 @@ async def test_stream_voice_turn_keeps_hindi_language_for_reply_and_tts(
         audio_data=b"fake-input-audio",
         filename="test.wav",
         content_type="audio/wav",
-        conversation_history=[],
+        conversation_history=[
+            {
+                "role": "user",
+                "content": "\u092e\u0941\u091d\u0947 \u0906\u091c "
+                "\u0915\u093e\u092e \u0915\u0947 \u092c\u093e\u0926 "
+                "\u091a\u093e\u092f \u092a\u0940\u0928\u0940 \u0939\u0948\u0964",
+            }
+        ],
         audio_output_format="mp3",
     ):
         pass

@@ -50,36 +50,6 @@ export async function setMemoryConsent(
   });
 }
 
-export interface MemoryProposal {
-  id: string;
-  content: string;
-  category: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface MemoryProposalList {
-  memories: MemoryProposal[];
-  total: number;
-}
-
-export async function getProposedMemories(): Promise<MemoryProposalList> {
-  return apiRequest<MemoryProposalList>("/memory/proposed");
-}
-
-export async function reviewMemoryProposal(
-  memoryId: string,
-  decision: "approved" | "rejected",
-): Promise<MemoryProposal> {
-  return apiRequest<MemoryProposal>(
-    `/memory/proposed/${encodeURIComponent(memoryId)}/review`,
-    {
-      method: "POST",
-      body: { decision },
-    },
-  );
-}
-
 export async function createConversation(
   title = "Conversation with Saara",
 ): Promise<Conversation> {

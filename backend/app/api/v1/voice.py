@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import logging
+import time
 from urllib.parse import quote
 
 from fastapi import (
@@ -257,6 +258,7 @@ async def stream_voice_message(
     user_id = str(user_id)
     filename = audio.filename or "recording.wav"
     content_type = normalize_audio_content_type(audio.content_type)
+    upload_validation_started = time.perf_counter()
 
     if content_type not in SUPPORTED_AUDIO_TYPES:
         await audio.close()
@@ -282,6 +284,13 @@ async def stream_voice_message(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail="Audio recording exceeds the 15 MB limit.",
         )
+
+    logger.info(
+        "Saara voice stage completed: stage=audio_upload_validation "
+        "transport=http_stream duration_ms=%.2f audio_bytes=%d",
+        (time.perf_counter() - upload_validation_started) * 1000,
+        len(audio_data),
+    )
 
     history_result = await conversation_repository.get_messages(
         conversation_id=conversation_id,

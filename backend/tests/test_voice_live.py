@@ -1,5 +1,7 @@
 
 import json
+import logging
+import ssl
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -63,6 +65,15 @@ def test_invalid_ticket_rejected(client):
                 ws.receive_json()
 
 
+def test_websocket_rejects_unconfigured_browser_origin(client):
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(
+            "/voice/live",
+            headers={"origin": "https://untrusted.example"},
+        ):
+            pass
+
+
 def test_valid_ticket_authentication(client, mock_session):
     with (
         patch(
@@ -120,6 +131,30 @@ def test_daily_quota_exhausted_rejected_before_session_starts(
             assert "Come back tomorrow" in response["detail"]
 
         start_usage.assert_not_awaited()
+
+
+def test_explicit_websocket_interrupt_acknowledgement_remains_available(
+    client,
+    mock_session,
+):
+    with (
+        patch(
+            "app.api.v1.voice_live.voice_session_repository.consume_ticket",
+            new_callable=AsyncMock,
+            return_value=mock_session,
+        ),
+        patch(
+            "app.api.v1.voice_live.conversation_repository.get_conversation",
+            new_callable=AsyncMock,
+            return_value={"id": "test-conversation"},
+        ),
+        client.websocket_connect("/voice/live") as ws,
+    ):
+        authenticate(ws)
+        assert ws.receive_json()["type"] == "session_ready"
+        ws.send_json({"type": "interrupt"})
+        assert ws.receive_json()["type"] == "interrupt_acknowledged"
+        ws.send_json({"type": "close"})
 
 
 def test_ticket_hash_is_sha256(client):
@@ -410,6 +445,11 @@ def test_live_websocket_passes_authenticated_user_id_to_voice_processing(
             new_callable=AsyncMock,
         ),
         patch(
+            "app.api.v1.voice_live.conversation_repository.get_daily_usage_status",
+            new_callable=AsyncMock,
+            return_value=(False, 14400),
+        ) as usage_status,
+        patch(
             "app.api.v1.voice_live.stream_voice_turn",
             side_effect=fake_stream_voice_turn,
         ) as stream_turn,
@@ -457,3 +497,41 @@ def test_live_websocket_passes_authenticated_user_id_to_voice_processing(
     assert stream_turn.call_args.kwargs["user_id"] == "test-user"
     assert stream_turn.call_args.kwargs["conversation_history"] == []
     assert stream_turn.call_args.kwargs["audio_output_format"] == "mp3"
+    assert usage_status.await_count == 2
+
+
+def test_live_voice_cleanup_retries_transient_error_and_swallows_final_failure(
+    client,
+    mock_session,
+    caplog,
+):
+    caplog.set_level(logging.ERROR, logger="app.api.v1.voice_live")
+    cleanup = AsyncMock(
+        side_effect=[
+            ssl.SSLError("transient TLS failure"),
+            RuntimeError("cleanup still unavailable"),
+        ]
+    )
+    with (
+        patch(
+            "app.api.v1.voice_live.voice_session_repository.consume_ticket",
+            new_callable=AsyncMock,
+            return_value=mock_session,
+        ),
+        patch(
+            "app.api.v1.voice_live.conversation_repository.get_conversation",
+            new_callable=AsyncMock,
+            return_value={"id": "test-conversation"},
+        ),
+        patch(
+            "app.api.v1.voice_live.conversation_repository.end_daily_voice_session",
+            new=cleanup,
+        ),
+        client.websocket_connect("/voice/live") as ws,
+    ):
+        authenticate(ws)
+        assert ws.receive_json()["type"] == "session_ready"
+        ws.send_json({"type": "close"})
+
+    assert cleanup.await_count == 2
+    assert "WebSocket teardown continues" in caplog.text

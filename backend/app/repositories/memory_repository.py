@@ -96,14 +96,21 @@ class MemoryRepository:
         content: str,
         category: str = "general",
         source: str = "user",
+        evidence: dict[str, Any] | None = None,
+        confidence: float | None = None,
     ) -> dict[str, Any]:
-        """Create a user-explicitly-saved, approved memory."""
+        """Create an approved memory after the required consent check."""
+        if confidence is not None and not 0 <= confidence <= 1:
+            raise ValueError("Memory confidence must be between 0 and 1.")
+
         return await self._create(
             user_id=user_id,
             content=content,
             category=category,
             source=source,
             approval_state="approved",
+            evidence=evidence,
+            confidence=confidence,
         )
 
     async def create_proposed_memory(

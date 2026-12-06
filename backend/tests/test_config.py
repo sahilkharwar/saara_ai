@@ -53,6 +53,9 @@ def test_valid_production_configuration_is_accepted():
         environment="production",
         jwt_secret_key="s" * 40,
         groq_api_key="configured",
+        cartesia_api_key="configured",
+        cartesia_english_voice_id="english-voice-id",
+        cartesia_hindi_voice_id="hindi-voice-id",
         database_provider="supabase",
         supabase_url="https://project.supabase.co",
         supabase_service_role_key="configured",
@@ -60,3 +63,43 @@ def test_valid_production_configuration_is_accepted():
     )
 
     assert config.environment == "production"
+
+
+def test_cartesia_requires_explicit_language_voice_ids():
+    with pytest.raises(
+        ValidationError,
+        match="CARTESIA_ENGLISH_VOICE_ID.*CARTESIA_HINDI_VOICE_ID",
+    ):
+        _settings(
+            cartesia_api_key="configured",
+            cartesia_english_voice_id=None,
+            cartesia_hindi_voice_id=None,
+        )
+
+
+def test_production_requires_cartesia_or_explicit_fallback():
+    with pytest.raises(
+        ValidationError,
+        match="CARTESIA_API_KEY is required",
+    ):
+        _settings(
+            environment="production",
+            jwt_secret_key="s" * 40,
+            groq_api_key="configured",
+            database_provider="supabase",
+            supabase_url="https://project.supabase.co",
+            supabase_service_role_key="configured",
+            cors_origins=["https://saara.example.com"],
+        )
+
+    config = _settings(
+        environment="production",
+        jwt_secret_key="s" * 40,
+        groq_api_key="configured",
+        cartesia_fallback_enabled=True,
+        database_provider="supabase",
+        supabase_url="https://project.supabase.co",
+        supabase_service_role_key="configured",
+        cors_origins=["https://saara.example.com"],
+    )
+    assert config.cartesia_fallback_enabled is True

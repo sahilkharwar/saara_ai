@@ -556,6 +556,9 @@ export async function connectVoiceLive(
             sendInProgress = true;
 
             try {
+              const audioUploadStartedAt = performance.now();
+              const audioBufferPromise = audio.arrayBuffer();
+
               // Register the acknowledgement waiter BEFORE sending
               // start_audio so a fast server response cannot be missed.
               const audioStarted = new Promise<void>(
@@ -585,7 +588,15 @@ export async function connectVoiceLive(
               );
 
               // Wait for backend validation before sending audio.
-              await audioStarted;
+              const [audioBuffer, audioAckAt] = await Promise.all([
+                audioBufferPromise,
+                audioStarted.then(() => performance.now()),
+              ]);
+              console.info(
+                `Saara voice client upload_ack_ms=${(
+                  audioAckAt - audioUploadStartedAt
+                ).toFixed(2)}`,
+              );
 
               if (socket.readyState !== WebSocket.OPEN) {
                 throw new ApiError(
@@ -593,8 +604,6 @@ export async function connectVoiceLive(
                   "Saara voice connection closed while sending audio.",
                 );
               }
-
-              const audioBuffer = await audio.arrayBuffer();
 
               if (!audioBuffer.byteLength) {
                 throw new ApiError(
@@ -616,6 +625,11 @@ export async function connectVoiceLive(
                 JSON.stringify({
                   type: "end_audio",
                 }),
+              );
+              console.info(
+                `Saara voice client upload_send_ms=${(
+                  performance.now() - audioUploadStartedAt
+                ).toFixed(2)} audio_bytes=${audioBuffer.byteLength}`,
               );
             } finally {
               clearPendingStart();

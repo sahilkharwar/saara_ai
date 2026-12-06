@@ -31,8 +31,10 @@ const AUDIO_TYPES = [
 
 const MAX_AUDIO_SIZE_BYTES = 15 * 1024 * 1024;
 const SPEECH_THRESHOLD = 0.025;
+const BARGE_IN_RMS_THRESHOLD = 0.04;
 const SPEECH_END_SILENCE_MS = 850;
-const SPEECH_START_CONFIRM_MS = 120;
+const BARGE_IN_SUSTAINED_SPEECH_MS = 600;
+const BARGE_IN_PAUSE_TOLERANCE_MS = 120;
 const DAILY_VOICE_LIMIT_MESSAGE =
   "Your 4-hour daily chat limit with Saara has ended. Come back tomorrow to continue.";
 
@@ -130,9 +132,6 @@ export default function CompanionDashboard() {
   const [memoryConsent, setMemoryConsent] = useState<MemoryConsent | null>(
     null,
   );
-  const [showMemorySettings, setShowMemorySettings] = useState(false);
-  const [isLoadingMemoryConsent, setIsLoadingMemoryConsent] = useState(false);
-  const [memoryConsentError, setMemoryConsentError] = useState("");
 
   const conversationInitializationRef = useRef<{
     userId: string;
@@ -155,6 +154,9 @@ export default function CompanionDashboard() {
 
   const silenceStartRef = useRef<number | null>(null);
   const speechStartRef = useRef<number | null>(null);
+  const speechPauseStartRef = useRef<number | null>(null);
+  const bargeInCandidateRef = useRef(false);
+  const discardRecordingRef = useRef(false);
   const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -171,31 +173,12 @@ export default function CompanionDashboard() {
   const playbackActiveRef = useRef(false);
   const interruptingRef = useRef(false);
   const playbackGenerationRef = useRef(0);
+  const voiceTurnStartedAtRef = useRef<number | null>(null);
+  const firstAudioReceivedLoggedRef = useRef(false);
+  const firstAudioPlaybackLoggedRef = useRef(false);
+  const clientTurnSettledLoggedRef = useRef(false);
 
   const displayName = user?.display_name || "there";
-
-  async function openMemorySettings() {
-    if (memoryConsent) {
-      setShowMemorySettings(true);
-      return;
-    }
-
-    if (isLoadingMemoryConsent) return;
-
-    setIsLoadingMemoryConsent(true);
-    setMemoryConsentError("");
-
-    try {
-      const currentConsent = await getMemoryConsent();
-      setMemoryConsent(currentConsent);
-      setShowMemorySettings(true);
-    } catch (loadError) {
-      console.error("Unable to load Saara memory settings:", loadError);
-      setMemoryConsentError("Memory settings could not be loaded.");
-    } finally {
-      setIsLoadingMemoryConsent(false);
-    }
-  }
 
   // Check whether this user has already completed onboarding.
   useEffect(() => {
@@ -225,14 +208,10 @@ export default function CompanionDashboard() {
 
     if (!user?.id) {
       setMemoryConsent(null);
-      setShowMemorySettings(false);
-      setMemoryConsentError("");
-      setIsLoadingMemoryConsent(false);
       return;
     }
 
-    setIsLoadingMemoryConsent(true);
-    setMemoryConsentError("");
+    setMemoryConsent(null);
 
     getMemoryConsent()
       .then((consent) => {
@@ -244,13 +223,9 @@ export default function CompanionDashboard() {
         console.error("Unable to load Saara memory consent:", loadError);
 
         if (!cancelled) {
-          setMemoryConsent(null);
-          setMemoryConsentError("Memory settings could not be loaded.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsLoadingMemoryConsent(false);
+          setError(
+            "Memory privacy settings could not be loaded. Voice chat remains available.",
+          );
         }
       });
 
@@ -352,10 +327,13 @@ export default function CompanionDashboard() {
 
       playbackSourcesRef.current.clear();
 
-      if (playbackContextRef.current) {
+      if (
+        playbackContextRef.current &&
+        playbackContextRef.current !== audioContextRef.current
+      ) {
         void playbackContextRef.current.close();
-        playbackContextRef.current = null;
       }
+      playbackContextRef.current = null;
     };
   }, []);
 
@@ -401,7 +379,13 @@ export default function CompanionDashboard() {
     }
 
     analyserRef.current = null;
+    playbackContextRef.current = null;
+    playbackAnalyserRef.current = null;
     silenceStartRef.current = null;
+    speechStartRef.current = null;
+    speechPauseStartRef.current = null;
+    bargeInCandidateRef.current = false;
+    discardRecordingRef.current = false;
 
     setIsRecording(false);
     setIsSessionActive(false);
@@ -554,6 +538,9 @@ export default function CompanionDashboard() {
       chunksRef.current = [];
       recordedBytesRef.current = 0;
       recordingLimitReachedRef.current = false;
+      if (!bargeInCandidateRef.current) {
+        discardRecordingRef.current = false;
+      }
       silenceStartRef.current = null;
 
       recorderRef.current = recorder;
@@ -590,6 +577,17 @@ export default function CompanionDashboard() {
 
         setIsRecording(false);
 
+        const discardRecording = discardRecordingRef.current;
+        discardRecordingRef.current = false;
+        bargeInCandidateRef.current = false;
+
+        if (discardRecording) {
+          if (busyRef.current && playbackActiveRef.current) {
+            setSaaraState("speaking");
+          }
+          return;
+        }
+
         if (recordingLimitReachedRef.current) {
           recordingLimitReachedRef.current = false;
           setError("Recording exceeded the 15 MB audio limit.");
@@ -617,7 +615,11 @@ export default function CompanionDashboard() {
       recorder.start(250);
 
       setIsRecording(true);
-      setSaaraState("listening");
+      setSaaraState(
+        busyRef.current && playbackActiveRef.current
+          ? "speaking"
+          : "listening",
+      );
     } catch (err) {
       setError(
         err instanceof Error
@@ -647,6 +649,14 @@ export default function CompanionDashboard() {
       // Do not start recording while she is only thinking.
       if (busyRef.current && !canListenForBargeIn) {
         speechStartRef.current = null;
+        speechPauseStartRef.current = null;
+        if (bargeInCandidateRef.current) {
+          bargeInCandidateRef.current = false;
+          discardRecordingRef.current = true;
+          if (recorderRef.current?.state === "recording") {
+            recorderRef.current.stop();
+          }
+        }
         monitorFrameRef.current = requestAnimationFrame(monitor);
         return;
       }
@@ -662,45 +672,84 @@ export default function CompanionDashboard() {
       const rms = Math.sqrt(sum / buffer.length);
       const now = performance.now();
 
-      if (rms > SPEECH_THRESHOLD) {
-        if (canListenForBargeIn) {
-          // Require sustained input to avoid reacting to brief noise.
+      if (canListenForBargeIn) {
+        if (rms > BARGE_IN_RMS_THRESHOLD) {
+          speechPauseStartRef.current = null;
+          silenceStartRef.current = null;
+
           if (speechStartRef.current === null) {
             speechStartRef.current = now;
+            bargeInCandidateRef.current = true;
+            discardRecordingRef.current = true;
+            if (!recorderRef.current) {
+              startUtteranceRecording();
+            }
           }
 
-          if (
-            now - speechStartRef.current >= SPEECH_START_CONFIRM_MS
-          ) {
-            clearInactivityTimer();
-            silenceStartRef.current = null;
-
-            // Start recording before stopping playback so the beginning
-            // of the user's interruption is captured.
+          if (now - speechStartRef.current >= BARGE_IN_SUSTAINED_SPEECH_MS) {
             if (!recorderRef.current) {
+              bargeInCandidateRef.current = true;
+              discardRecordingRef.current = true;
               startUtteranceRecording();
             }
 
             if (
-              recorderRef.current &&
+              recorderRef.current?.state === "recording" &&
               busyRef.current &&
               playbackActiveRef.current
             ) {
+              bargeInCandidateRef.current = false;
+              discardRecordingRef.current = false;
+              clearInactivityTimer();
               interruptAssistantPlayback();
             }
           }
-        } else {
-          // Normal user turn: retain the existing immediate recording behavior.
-          speechStartRef.current = null;
-          clearInactivityTimer();
-          silenceStartRef.current = null;
+        } else if (speechStartRef.current !== null) {
+          if (speechPauseStartRef.current === null) {
+            speechPauseStartRef.current = now;
+          }
 
-          if (!recorderRef.current) {
-            startUtteranceRecording();
+          if (
+            now - speechPauseStartRef.current >=
+            BARGE_IN_PAUSE_TOLERANCE_MS
+          ) {
+            speechStartRef.current = null;
+            speechPauseStartRef.current = null;
+            if (bargeInCandidateRef.current) {
+              bargeInCandidateRef.current = false;
+              discardRecordingRef.current = true;
+              if (recorderRef.current?.state === "recording") {
+                recorderRef.current.stop();
+              }
+            }
           }
         }
-      } else {
+      } else if (rms > SPEECH_THRESHOLD) {
+        // Normal user turns keep the original lower threshold and fast start.
         speechStartRef.current = null;
+        speechPauseStartRef.current = null;
+        if (bargeInCandidateRef.current) {
+          bargeInCandidateRef.current = false;
+          discardRecordingRef.current = false;
+        }
+        clearInactivityTimer();
+        silenceStartRef.current = null;
+
+        if (!recorderRef.current) {
+          startUtteranceRecording();
+        }
+      } else {
+        if (!canListenForBargeIn) {
+          speechStartRef.current = null;
+          speechPauseStartRef.current = null;
+          if (bargeInCandidateRef.current) {
+            bargeInCandidateRef.current = false;
+            discardRecordingRef.current = true;
+            if (recorderRef.current?.state === "recording") {
+              recorderRef.current.stop();
+            }
+          }
+        }
 
         if (recorderRef.current?.state === "recording") {
           if (silenceStartRef.current === null) {
@@ -787,6 +836,13 @@ export default function CompanionDashboard() {
         await audioContext.resume();
       }
 
+      playbackContextRef.current = audioContext;
+      const playbackAnalyser = audioContext.createAnalyser();
+      playbackAnalyser.fftSize = 1024;
+      playbackAnalyser.smoothingTimeConstant = 0.72;
+      playbackAnalyser.connect(audioContext.destination);
+      playbackAnalyserRef.current = playbackAnalyser;
+
       const source = audioContext.createMediaStreamSource(stream);
       const analyser = audioContext.createAnalyser();
 
@@ -832,6 +888,18 @@ export default function CompanionDashboard() {
 
     if (!mountedRef.current || !sessionActiveRef.current) return;
 
+    if (!clientTurnSettledLoggedRef.current) {
+      clientTurnSettledLoggedRef.current = true;
+      const turnStartedAt = voiceTurnStartedAtRef.current;
+      console.info(
+        `Saara voice client turn_settled_ms=${
+          turnStartedAt === null
+            ? "unknown"
+            : (performance.now() - turnStartedAt).toFixed(2)
+        }`,
+      );
+    }
+
     busyRef.current = false;
     playbackActiveRef.current = false;
     streamAbortControllerRef.current = null;
@@ -849,6 +917,7 @@ export default function CompanionDashboard() {
     }
 
     const playbackGeneration = playbackGenerationRef.current;
+    const playbackStartedAt = performance.now();
     playbackDecodingRef.current += 1;
 
     try {
@@ -904,6 +973,17 @@ export default function CompanionDashboard() {
       playbackActiveRef.current = true;
       source.start(startAt);
       setSaaraState("speaking");
+      if (!firstAudioPlaybackLoggedRef.current) {
+        firstAudioPlaybackLoggedRef.current = true;
+        const turnStartedAt = voiceTurnStartedAtRef.current;
+        const now = performance.now();
+        console.info(
+          `Saara voice client first_audio_playback_ms=${
+            turnStartedAt === null ? "unknown" : (now - turnStartedAt).toFixed(2)
+          } decode_and_schedule_ms=${(now - playbackStartedAt).toFixed(2)} ` +
+          `audio_bytes=${audio.byteLength}`,
+        );
+      }
     } catch (err) {
       if (mountedRef.current && sessionActiveRef.current) {
         setError(
@@ -921,6 +1001,13 @@ export default function CompanionDashboard() {
   async function submitVoice(audioBlob: Blob, mimeType: string) {
     if (!conversationId || !sessionActiveRef.current) return;
 
+    voiceTurnStartedAtRef.current = performance.now();
+    firstAudioReceivedLoggedRef.current = false;
+    firstAudioPlaybackLoggedRef.current = false;
+    clientTurnSettledLoggedRef.current = false;
+    console.info(
+      `Saara voice client turn submitted: audio_bytes=${audioBlob.size}`,
+    );
     busyRef.current = true;
     clearInactivityTimer();
     playbackPendingRef.current = 0;
@@ -943,6 +1030,7 @@ export default function CompanionDashboard() {
       setError("");
 
       if (!voiceLiveSessionRef.current) {
+        const connectionStartedAt = performance.now();
         try {
           voiceLiveSessionRef.current = await connectVoiceLive(
             conversationId,
@@ -1007,6 +1095,17 @@ export default function CompanionDashboard() {
                 }
               },
               onAudio: (audio) => {
+                if (!firstAudioReceivedLoggedRef.current) {
+                  firstAudioReceivedLoggedRef.current = true;
+                  const turnStartedAt = voiceTurnStartedAtRef.current;
+                  console.info(
+                    `Saara voice client first_audio_received_ms=${
+                      turnStartedAt === null
+                        ? "unknown"
+                        : (performance.now() - turnStartedAt).toFixed(2)
+                    } audio_bytes=${audio.byteLength}`,
+                  );
+                }
                 void playWebSocketAudio(audio);
               },
               onClose: () => {
@@ -1024,7 +1123,17 @@ export default function CompanionDashboard() {
               },
             },
           );
+          console.info(
+            `Saara voice client live_connect_ms=${(
+              performance.now() - connectionStartedAt
+            ).toFixed(2)} result=connected`,
+          );
         } catch (connectionError) {
+          console.info(
+            `Saara voice client live_connect_ms=${(
+              performance.now() - connectionStartedAt
+            ).toFixed(2)} result=http_fallback`,
+          );
           console.warn(
             "Saara live voice connection unavailable; using HTTP fallback.",
             connectionError,
@@ -1060,6 +1169,19 @@ export default function CompanionDashboard() {
               }
 
               if (event.type !== "audio") return;
+
+              const audioReceivedAt = performance.now();
+              if (!firstAudioReceivedLoggedRef.current) {
+                firstAudioReceivedLoggedRef.current = true;
+                const turnStartedAt = voiceTurnStartedAtRef.current;
+                console.info(
+                  `Saara voice client first_audio_received_ms=${
+                    turnStartedAt === null
+                      ? "unknown"
+                      : (audioReceivedAt - turnStartedAt).toFixed(2)
+                  } audio_bytes=${Math.floor(event.audio.length * 3 / 4)}`,
+                );
+              }
 
               const playbackGeneration = playbackGenerationRef.current;
 
@@ -1121,6 +1243,17 @@ export default function CompanionDashboard() {
                 playbackActiveRef.current = true;
                 source.start(startAt);
                 setSaaraState("speaking");
+                if (!firstAudioPlaybackLoggedRef.current) {
+                  firstAudioPlaybackLoggedRef.current = true;
+                  const turnStartedAt = voiceTurnStartedAtRef.current;
+                  const now = performance.now();
+                  console.info(
+                    `Saara voice client first_audio_playback_ms=${
+                      turnStartedAt === null ? "unknown" : (now - turnStartedAt).toFixed(2)
+                    } decode_and_schedule_ms=${(now - audioReceivedAt).toFixed(2)} ` +
+                    `audio_bytes=${bytes.byteLength}`,
+                  );
+                }
               } finally {
                 playbackDecodingRef.current = Math.max(
                   0,
@@ -1242,41 +1375,14 @@ export default function CompanionDashboard() {
         </div>
         <div className="saara-brand-caption">YOUR AI COMPANION</div>
 
-        {user && (
-          <button
-            type="button"
-            className="saara-memory-settings"
-            onClick={() => void openMemorySettings()}
-            disabled={isLoadingMemoryConsent || showOnboarding}
-            title={
-              memoryConsentError ||
-              "Manage whether Saara can use long-term memory"
-            }
-          >
-            {isLoadingMemoryConsent
-              ? "Loading memory settings..."
-              : memoryConsent
-                ? "Memory settings"
-                : "Retry memory settings"}
-          </button>
-        )}
-
-        {memoryConsentError && (
-          <span className="saara-memory-settings-error" role="status">
-            {memoryConsentError}
-          </span>
-        )}
       </header>
 
       {!showOnboarding &&
         memoryConsent &&
-        (!memoryConsent.decided || showMemorySettings) && (
+        !memoryConsent.decided && (
           <MemoryConsentModal
-            consent={memoryConsent}
-            onClose={() => setShowMemorySettings(false)}
             onSaved={(updatedConsent) => {
               setMemoryConsent(updatedConsent);
-              setShowMemorySettings(false);
             }}
           />
         )}
@@ -1296,8 +1402,8 @@ export default function CompanionDashboard() {
           aspect-ratio: 1;
           border-radius: 50%;
           position: relative;
-          background: radial-gradient(circle at 34% 28%, #ffffff 0%, #d9f4ff 8%, #76c9f5 28%, #4488e8 52%, #7254d8 75%, #30245f 100%);
-          box-shadow: 0 0 35px rgba(92, 165, 255, .34), 0 0 85px rgba(111, 85, 220, .22), inset -15px -18px 30px rgba(23, 22, 83, .28), inset 10px 12px 24px rgba(255,255,255,.55);
+          background: radial-gradient(circle at 34% 28%, #ffffff 0%, #f3edff 9%, #c4b5fd 30%, #8b5cf6 54%, #5b21b6 78%, #2e1065 100%);
+          box-shadow: 0 0 30px rgba(124, 58, 237, .24), 0 0 70px rgba(91, 33, 182, .14), inset -15px -18px 30px rgba(46, 16, 101, .24), inset 10px 12px 24px rgba(255,255,255,.72);
           transition: transform .35s ease, filter .35s ease;
           animation: saara-orb-float 5s ease-in-out infinite;
         }
@@ -1306,32 +1412,32 @@ export default function CompanionDashboard() {
           position: absolute;
           inset: -17%;
           border-radius: 50%;
-          border: 1px solid rgba(119, 183, 255, .32);
+          border: 1px solid rgba(124, 58, 237, .22);
           transform: rotateX(68deg) rotateZ(-22deg);
           animation: saara-orb-ring 9s linear infinite;
         }
         .saara-voice-orb::after {
           inset: -29%;
-          border-color: rgba(165, 139, 255, .22);
+          border-color: rgba(91, 33, 182, .16);
           transform: rotateX(68deg) rotateZ(38deg);
           animation-duration: 13s;
           animation-direction: reverse;
         }
-        .saara-voice-visual.listening .saara-voice-orb { transform: scale(1.07); filter: saturate(1.18); }
-        .saara-voice-visual.thinking .saara-voice-orb { animation-duration: 1.8s; filter: hue-rotate(24deg) saturate(1.25); }
-        .saara-voice-visual.speaking .saara-voice-orb { animation-duration: 1.1s; transform: scale(1.12); filter: brightness(1.12) saturate(1.35); }
+        .saara-voice-visual.listening .saara-voice-orb { transform: scale(1.05); filter: saturate(1.12); }
+        .saara-voice-visual.thinking .saara-voice-orb { animation-duration: 1.8s; filter: brightness(1.04) saturate(1.15); }
+        .saara-voice-visual.speaking .saara-voice-orb { animation-duration: 1.1s; transform: scale(1.09); filter: brightness(1.08) saturate(1.2); }
         .saara-voice-orb-core {
           position: absolute;
           inset: 19%;
           border-radius: 50%;
-          background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.9), rgba(196,231,255,.24) 38%, rgba(92,102,220,.08) 72%);
+          background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.92), rgba(221,214,254,.34) 38%, rgba(124,58,237,.08) 72%);
           filter: blur(2px);
         }
         .saara-voice-ripple {
           position: absolute;
           inset: 5%;
           border-radius: 50%;
-          border: 1px solid rgba(112, 178, 255, .24);
+          border: 1px solid rgba(124, 58, 237, .16);
           animation: saara-ripple 3.2s ease-out infinite;
         }
         .saara-voice-visual.speaking .saara-voice-ripple,

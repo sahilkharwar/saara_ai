@@ -1,17 +1,40 @@
 # SAARA / ETERNIA — Master Project Change Log
 
-**Log version:** 1.8  
-**Last updated:** 2 December 2026  
+**Log version:** 1.9
+**Last updated:** 6 December 2026
 **Project root (Windows):** `C:\Users\sahil\Desktop\voicesense-ai`  
 **Previous product name:** VoiceSense AI  
 **Current product name:** Saara  
 **Host platform:** Eternia  
-**Current development phase:** Voice-pipeline stabilisation, daily quota enforcement and MVP integration  
-**Current delivery status:** The four-hour daily voice quota, language/TTS safeguards, consent-aware memory flow, acoustic cue analysis and prompt fusion, user-scoped voice-context caching, memory deduplication tooling, upload/control-frame bounds, CORS/configuration validation, process-local rate limiting, origin-checked Eternia page-context receiver, and Saara widget-state notification are present in code. The latest backend suite passes (130 tests). Full browser acceptance, host SSO/token refresh, distributed rate limiting, and production deployment checks remain pending; see Section 13.
+**Current development phase:** Voice-pipeline release hardening and main Eternia integration handoff
+**Current delivery status:** Provider-locked Cartesia TTS, opt-in Edge fallback, strict conversation language locking, intentional-speech barge-in gating, consented background memory saving, WebSocket origin checks, integration documentation, quota enforcement, and resilient session cleanup are present in code. Full browser acceptance and host SSO/token exchange remain pending; see the verification record below.
 
 > **Record-keeping rule:** This log distinguishes implementation, automated test evidence, manual runtime observations, hypotheses and pending work. A passing unit test is not evidence that a live browser voice session works. This is a reconstructed cumulative project log from the supplied Version 1.2 change log, the subsequent 5 November records and confirmed conversation results. It is not a Git commit history or a byte-for-byte inventory of every change ever made.
 
 ---
+
+## Recent release updates — 6 December 2026
+
+These updates are code/documentation changes in the working release. They do not imply that the release has been deployed or that authenticated Eternia browser acceptance has completed.
+
+### Added / changed
+
+- **Groq model/default and rate-limit handling:** Set the configured default to `qwen/qwen3.8-27b`, keep `reasoning_effort="none"` for Qwen 3, cap voice replies at 112 completion tokens, trim request history/memory context, and gate Eternia product knowledge to relevant questions/page context. Groq `429` responses are not automatically retried; selected transient connection/timeout/5xx failures receive a bounded retry with diagnostic logging.
+- **Streaming voice delivery:** Keep Groq's asynchronous client reused and overlap streamed text generation with sequential TTS chunk synthesis through a bounded queue. Emit stage timings for upload/validation, transcription, context lookup, first token/text/audio, chunk synthesis/queueing, and total turn duration.
+- **Strict TTS voice/provider selection:** Cartesia uses only `settings.cartesia_model` and the configured English or Hindi/Hinglish voice ID. Missing language-specific IDs fail closed rather than borrowing the other language's voice. Edge TTS is an explicitly configured fallback and is disabled by default; enabling it logs the fallback provider, language, and configured voice without logging response text or credentials.
+- **Language locking:** Keep the established `en`, `hinglish`, or `hi` response language across turns and change only on explicit language requests. Prompts enforce English-only, Roman Hinglish, or Devanagari Hindi output with consistent feminine first-person language.
+- **Intentional-speech barge-in:** The bundled UI requires RMS above `0.04` for `600 ms` (with brief-pause tolerance) before interrupting playback; short candidate recordings are discarded. Explicit user stop remains available.
+- **Minimal Eternia-aligned UI and memory:** Apply the light lavender/white/purple card design and remove the voice-screen Memory settings control. The consent prompt remains; after explicit consent, background extraction saves new approved memories without per-item UI. No automatic approval is applied to older pending proposals.
+- **WebSocket/session security and resilience:** Reject browser WebSocket origins outside `CORS_ORIGINS`, retain the short-lived single-use session ticket, bound audio/control frames, enforce the daily quota, and retry transient Supabase transport errors once during session teardown without crashing the disconnect path.
+- **Main-site handoff:** Replace the starter README with the end-to-end integration protocol, environment reference, auth/SSO caveat, page-context/widget messaging, deployment guidance, and client event/audio handling. Add safe backend/frontend environment templates.
+
+### Verification and remaining acceptance
+
+- Backend: `python -m pytest tests -q` — **162 passed**, two dependency deprecation warnings.
+- Frontend: `npm run build` — passed; Vite reports the existing `__dirname` configuration warning.
+- Python: scoped Ruff `E`/`F`/`I` checks on changed backend modules/tests — passed.
+- Repository: `git diff --check` passes after this documentation whitespace cleanup.
+- Authenticated Eternia SSO/token exchange, production deployment, and real-device/browser voice acceptance remain unverified. In particular, a backend JWT integration for Eternia's existing identity provider is not implemented in this repository.
 
 ## Recent implementation updates — 2 December 2026
 

@@ -45,9 +45,19 @@ class Settings(BaseSettings):
 
     # Groq AI
     groq_api_key: str | None = None
-    groq_model: str = "openai/gpt-oss-20b"
+    groq_model: str = "qwen/qwen3.8-27b"
     groq_temperature: float = Field(default=0.7, ge=0, le=2)
     groq_max_tokens: int = Field(default=1024, ge=1, le=8192)
+
+    # Cartesia TTS
+    cartesia_api_key: str | None = None
+    cartesia_model: str = "sonic-3.6"
+    cartesia_hindi_voice_id: str | None = None
+    cartesia_english_voice_id: str | None = None
+    cartesia_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
+    cartesia_fallback_enabled: bool = False
+    edge_tts_english_voice: str = "en-US-JennyNeural"
+    edge_tts_hindi_voice: str = "hi-IN-SwaraNeural"
 
     # CORS
     cors_origins: list[str] = [
@@ -105,14 +115,49 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_configuration(self) -> "Settings":
-        if self.environment.strip().lower() not in {"prod", "production"}:
+        errors = []
+        if self.cartesia_api_key and self.cartesia_api_key.strip():
+            if not self.cartesia_model.strip():
+                errors.append("CARTESIA_MODEL must not be empty")
+            if not self.cartesia_english_voice_id or not (
+                self.cartesia_english_voice_id.strip()
+            ):
+                errors.append(
+                    "CARTESIA_ENGLISH_VOICE_ID is required when Cartesia is configured"
+                )
+            if not self.cartesia_hindi_voice_id or not (
+                self.cartesia_hindi_voice_id.strip()
+            ):
+                errors.append(
+                    "CARTESIA_HINDI_VOICE_ID is required when Cartesia is configured"
+                )
+
+        if not self.edge_tts_english_voice.strip().startswith("en-"):
+            errors.append("EDGE_TTS_ENGLISH_VOICE must use an English locale")
+        if not self.edge_tts_hindi_voice.strip().startswith("hi-"):
+            errors.append("EDGE_TTS_HINDI_VOICE must use a Hindi locale")
+
+        is_production = self.environment.strip().lower() in {
+            "prod",
+            "production",
+        }
+        if not is_production:
+            if errors:
+                raise ValueError(
+                    "Invalid voice configuration: " + "; ".join(errors)
+                )
             return self
 
-        errors = []
         if len(self.jwt_secret_key.strip()) < 32:
             errors.append("JWT_SECRET_KEY must be at least 32 characters")
         if not self.groq_api_key or not self.groq_api_key.strip():
             errors.append("GROQ_API_KEY is required")
+        if (
+            not self.cartesia_api_key or not self.cartesia_api_key.strip()
+        ) and not self.cartesia_fallback_enabled:
+            errors.append(
+                "CARTESIA_API_KEY is required unless the Edge TTS fallback is explicitly enabled"
+            )
         if self.database_provider == "supabase":
             if not self.supabase_url or not self.supabase_url.strip():
                 errors.append("SUPABASE_URL is required")

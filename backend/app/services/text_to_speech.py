@@ -11,18 +11,24 @@ from pathlib import Path
 from typing import Literal
 
 import edge_tts
+import httpx
+
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_EDGE_VOICE = "hi-IN-SwaraNeural"
-PRIMARY_HINDI_VOICE = "hi-IN-SwaraNeural"
-FALLBACK_ENGLISH_VOICE = "en-US-JennyNeural"
+DEFAULT_EDGE_VOICE = settings.edge_tts_hindi_voice
+PRIMARY_HINDI_VOICE = settings.edge_tts_hindi_voice
+FALLBACK_ENGLISH_VOICE = settings.edge_tts_english_voice
 
 HINDI_VOICE_LOCALE = "hi-IN"
 REQUIRED_VOICE_GENDER = "Female"
 
 MAX_INPUT_LENGTH = 450
 EDGE_TTS_TIMEOUT_SECONDS = 25
+
+CARTESIA_TTS_BYTES_URL = "https://api.cartesia.ai/tts/bytes"
+CARTESIA_API_VERSION = "2026-08-14"
 
 EDGE_RATE = "+0%"
 EDGE_PITCH = "+0Hz"
@@ -32,6 +38,29 @@ AUDIO_VOLUME = 1.15
 AUDIO_PEAK_LIMIT = 0.95
 
 _edge_tts_lock = asyncio.Lock()
+_cartesia_client: httpx.AsyncClient | None = None
+
+
+def _get_cartesia_client() -> httpx.AsyncClient:
+    global _cartesia_client
+    if _cartesia_client is None or _cartesia_client.is_closed:
+        _cartesia_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                connect=4.0,
+                read=settings.cartesia_timeout_seconds,
+                write=4.0,
+                pool=4.0,
+            ),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _cartesia_client
+
+
+async def close_cartesia_client() -> None:
+    global _cartesia_client
+    if _cartesia_client is not None and not _cartesia_client.is_closed:
+        await _cartesia_client.aclose()
+    _cartesia_client = None
 
 
 def _find_ffmpeg() -> str | None:
@@ -85,20 +114,31 @@ _EXPLICIT_LANGUAGE_REQUESTS = {
     "en": re.compile(
         r"\b(?:speak|reply|answer|respond|talk|continue|keep|use|write)"
         r"(?:\s+me)?\s+(?:only\s+)?(?:in\s+)?english\b"
-        r"|\benglish\s+only\b",
+        r"|\benglish\s+(?:only|please)\b"
+        r"|\b(?:switch|change)(?:\s+the\s+language)?\s+to\s+english\b"
+        r"|(?:अंग्रेज़ी|अंग्रेजी)\s+में\s+(?:बोलो|बात|जवाब|उत्तर|लिखो)",
         re.IGNORECASE,
     ),
     "hi": re.compile(
         r"\b(?:speak|reply|answer|respond|talk|continue|keep|use|write)"
         r"(?:\s+me)?\s+(?:only\s+)?(?:in\s+)?hindi\b"
         r"|\bhindi\s+only\b"
-        r"|\b(?:use|write)\s+(?:in\s+)?devanagari\b",
+        r"|\bhindi\s+please\b"
+        r"|\b(?:switch|change)(?:\s+the\s+language)?\s+to\s+hindi\b"
+        r"|\bhindi\s+mein\s+(?:bolo|baat\s+karo|jawab\s+do|likho)\b"
+        r"|\b(?:use|write)\s+(?:in\s+)?devanagari\b"
+        r"|हिंदी\s+में\s+(?:बोलो|बात|जवाब|उत्तर|लिखो)",
         re.IGNORECASE,
     ),
     "hinglish": re.compile(
         r"\b(?:speak|reply|answer|respond|talk|continue|keep|use|write)"
         r"(?:\s+me)?\s+(?:only\s+)?(?:in\s+)?hinglish\b"
-        r"|\b(?:use|write)\s+(?:in\s+)?roman\s+hindi\b",
+        r"|\bhinglish\s+please\b"
+        r"|\b(?:switch|change)(?:\s+the\s+language)?\s+to\s+hinglish\b"
+        r"|\bhinglish\s+mein\s+(?:bolo|baat\s+karo|jawab\s+do|likho)\b"
+        r"|\b(?:use|write)\s+(?:in\s+)?roman\s+hindi\b"
+        r"|हिंग्लिश\s+में\s+(?:बोलो|बात|जवाब|लिखो)"
+        r"|रोमन\s+हिंदी\s+में\s+(?:बोलो|बात|जवाब|लिखो)",
         re.IGNORECASE,
     ),
 }
@@ -138,11 +178,11 @@ def detect_language(text: str) -> str:
 
 
 async def get_female_hindi_voices(force_refresh: bool = False) -> list[str]:
-    return [PRIMARY_HINDI_VOICE]
+    return [settings.edge_tts_hindi_voice]
 
 
 def get_hindi_voice_candidates() -> list[str]:
-    return [PRIMARY_HINDI_VOICE]
+    return [settings.edge_tts_hindi_voice]
 
 
 _ALLOWED_PUNCTUATION = {
@@ -227,6 +267,136 @@ async def convert_mp3_to_wav(mp3_audio: bytes) -> bytes:
     return await asyncio.to_thread(_run_ffmpeg, mp3_audio)
 
 
+def _resolve_cartesia_voice_and_language(
+    selected_language: str,
+    voice: str | None = None,
+) -> tuple[str, str]:
+    if selected_language not in {"en", "hi", "hinglish"}:
+        selected_language = detect_language(selected_language)
+
+    cartesia_language = "en" if selected_language == "en" else "hi"
+    if selected_language == "en":
+        configured_voice = settings.cartesia_english_voice_id
+    else:
+        configured_voice = settings.cartesia_hindi_voice_id
+
+    if not configured_voice or not configured_voice.strip():
+        language_name = "English" if selected_language == "en" else "Hindi"
+        raise RuntimeError(
+            f"The Cartesia {language_name} voice ID is not configured."
+        )
+
+    voice_id = configured_voice.strip()
+    if voice is not None and voice.strip() and voice.strip() != voice_id:
+        raise ValueError(
+            "The requested Cartesia voice does not match the configured language voice."
+        )
+    return voice_id, cartesia_language
+
+
+def _resolve_edge_voice(
+    selected_language: str,
+    voice: str | None = None,
+) -> str:
+    if selected_language not in {"en", "hi", "hinglish"}:
+        selected_language = detect_language(selected_language)
+
+    if selected_language == "en":
+        configured_voice = settings.edge_tts_english_voice
+        expected_locale = "en-"
+    else:
+        configured_voice = settings.edge_tts_hindi_voice
+        expected_locale = "hi-"
+
+    selected_voice = configured_voice.strip()
+    if not selected_voice.startswith(expected_locale):
+        raise RuntimeError(
+            "The configured Edge TTS voice does not match the response language."
+        )
+    if voice is not None and voice.strip() and voice.strip() != selected_voice:
+        raise ValueError(
+            "The requested Edge TTS voice is not configured."
+        )
+    return selected_voice
+
+
+async def generate_cartesia_speech(
+    text: str,
+    voice: str | None = None,
+    language: str | None = None,
+    output_format: Literal["wav", "mp3"] = "wav",
+) -> bytes:
+    if output_format not in {"wav", "mp3"}:
+        raise ValueError("Unsupported TTS output format.")
+
+    api_key = (settings.cartesia_api_key or "").strip().strip('"').strip("'")
+    if not api_key:
+        raise RuntimeError("Cartesia API key is not configured.")
+
+    selected_language = (
+        language
+        if language in {"en", "hi", "hinglish"}
+        else detect_language(text)
+    )
+    voice_id, cartesia_language = _resolve_cartesia_voice_and_language(
+        selected_language=selected_language,
+        voice=voice,
+    )
+    model_id = settings.cartesia_model.strip()
+    if not model_id:
+        raise RuntimeError("The Cartesia TTS model is not configured.")
+
+    if output_format == "mp3":
+        fmt_payload: dict[str, object] = {
+            "container": "mp3",
+            "sample_rate": 44100,
+            "bit_rate": 128000,
+        }
+    else:
+        fmt_payload = {
+            "container": "wav",
+            "encoding": "pcm_s16le",
+            "sample_rate": 44100,
+        }
+
+    payload = {
+        "model_id": model_id,
+        "transcript": text,
+        "voice": {
+            "mode": "id",
+            "id": voice_id,
+        },
+        "language": cartesia_language,
+        "output_format": fmt_payload,
+    }
+
+    headers = {
+        "X-API-Key": api_key,
+        "Authorization": f"Bearer {api_key}",
+        "Cartesia-Version": CARTESIA_API_VERSION,
+        "Content-Type": "application/json",
+    }
+
+    client = _get_cartesia_client()
+    response = await client.post(
+        CARTESIA_TTS_BYTES_URL,
+        json=payload,
+        headers=headers,
+    )
+    if response.status_code >= 400:
+        detail = response.text[:240]
+        raise RuntimeError(
+            f"Cartesia TTS HTTP {response.status_code}: {detail}"
+        )
+
+    audio = response.content
+    if not audio:
+        raise RuntimeError("Cartesia TTS returned empty audio.")
+    if output_format == "wav":
+        return validate_wav(audio)
+    return audio
+
+
 async def _synthesize_with_voice(text: str, voice: str) -> bytes:
     async with _edge_tts_lock:
         communicator = edge_tts.Communicate(
@@ -259,13 +429,11 @@ async def generate_edge_speech(
         else detect_language(text)
     )
     if selected_language == "en":
-        default_voice = FALLBACK_ENGLISH_VOICE
         expected_locale = "en-"
     else:
-        default_voice = PRIMARY_HINDI_VOICE
         expected_locale = "hi-"
 
-    selected_voice = voice or default_voice
+    selected_voice = _resolve_edge_voice(selected_language, voice)
     if not selected_voice.startswith(expected_locale):
         raise ValueError(
             "The selected TTS voice does not match the requested language."
@@ -293,7 +461,7 @@ async def generate_edge_speech(
 
 
 async def close_groq_client() -> None:
-    return None
+    await close_cartesia_client()
 
 
 async def generate_speech(
@@ -314,9 +482,54 @@ async def generate_speech(
     )
     if selected_language not in {"en", "hi", "hinglish"}:
         selected_language = detect_language(text)
+
+    if (settings.cartesia_api_key or "").strip():
+        # Fail closed for a missing language voice instead of silently using
+        # a different Cartesia identity or provider.
+        _resolve_cartesia_voice_and_language(selected_language, voice)
+        try:
+            return await generate_cartesia_speech(
+                text=text,
+                voice=voice,
+                language=selected_language,
+                output_format=output_format,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            if not settings.cartesia_fallback_enabled:
+                logger.error(
+                    "Cartesia primary TTS failed; fallback is disabled. "
+                    "model=%s language=%s error_type=%s",
+                    settings.cartesia_model,
+                    selected_language,
+                    type(error).__name__,
+                )
+                raise
+            edge_voice = _resolve_edge_voice(selected_language)
+            logger.warning(
+                "Cartesia primary TTS failed; using explicitly enabled "
+                "Edge fallback. language=%s voice=%s error_type=%s",
+                selected_language,
+                edge_voice,
+                type(error).__name__,
+            )
+    else:
+        if not settings.cartesia_fallback_enabled:
+            raise RuntimeError(
+                "Cartesia is not configured and the Edge TTS fallback is disabled."
+            )
+        edge_voice = _resolve_edge_voice(selected_language, voice)
+        logger.warning(
+            "Cartesia is not configured; using explicitly enabled Edge "
+            "fallback. language=%s voice=%s",
+            selected_language,
+            edge_voice,
+        )
+
     return await generate_edge_speech(
         text=text,
-        voice=voice,
+        voice=edge_voice,
         language=selected_language,
         output_format=output_format,
     )

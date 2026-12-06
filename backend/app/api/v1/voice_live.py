@@ -3,8 +3,11 @@ import hashlib
 import json
 import logging
 import math
+import ssl
+import time
 from pathlib import PurePath
 
+import httpx
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.core.config import settings
@@ -50,6 +53,12 @@ ALLOWED_EXTENSIONS = {
 
 @router.websocket("/voice/live")
 async def live_voice(websocket: WebSocket):
+    origin = websocket.headers.get("origin")
+    if origin is not None and origin not in settings.cors_origins:
+        logger.warning("Live voice: WebSocket origin rejected.")
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
     logger.info("Live voice: WebSocket accepted; awaiting authentication.")
 
@@ -183,6 +192,7 @@ async def live_voice(websocket: WebSocket):
         filename = DEFAULT_FILENAME
         content_type = DEFAULT_CONTENT_TYPE
         audio_started = False
+        audio_upload_started_at: float | None = None
         page_context: dict[str, object] | None = None
 
         async def process_audio_turn(
@@ -198,7 +208,6 @@ async def live_voice(websocket: WebSocket):
             forwarded as soon as the service yields each event.
             """
             nonlocal processing_task
-            nonlocal quota_deadline, next_usage_status_refresh
             try:
                 # Retrieve conversation history.
                 history_result = await conversation_repository.get_messages(
@@ -347,18 +356,11 @@ async def live_voice(websocket: WebSocket):
                             ),
                         })
 
-                        is_limit_reached, remaining_seconds = (
-                            await conversation_repository.get_daily_usage_status(
-                                user_id
-                            )
+                        remaining_seconds = max(
+                            0,
+                            math.ceil(quota_deadline - event_loop.time()),
                         )
-                        quota_deadline = (
-                            event_loop.time() + remaining_seconds
-                        )
-                        next_usage_status_refresh = (
-                            event_loop.time()
-                            + USAGE_STATUS_REFRESH_SECONDS
-                        )
+                        is_limit_reached = remaining_seconds == 0
                         await websocket.send_json({
                             "type": "turn_complete",
                             "remaining_seconds": remaining_seconds,
@@ -400,13 +402,22 @@ async def live_voice(websocket: WebSocket):
                 except Exception:
                     pass
 
-            except Exception:
-                logger.exception("Live voice turn failed.")
-
+            except Exception as error:
+                if getattr(error, "status_code", None) == 429:
+                    logger.warning(
+                        "Live voice turn was rate-limited by Groq; "
+                        "returning a retry-later response."
+                    )
+                    error_detail = (
+                        "Saara is busy right now. Please try again shortly."
+                    )
+                else:
+                    logger.exception("Live voice turn failed.")
+                    error_detail = "Saara could not process this voice turn."
                 try:
                     await websocket.send_json({
                         "type": "error",
-                        "detail": "Saara could not process this voice turn.",
+                        "detail": error_detail,
                     })
                 except Exception:
                     pass
@@ -672,6 +683,7 @@ async def live_voice(websocket: WebSocket):
                 total_bytes = 0
                 chunk_count = 0
                 audio_started = True
+                audio_upload_started_at = time.perf_counter()
 
                 await websocket.send_json({
                     "type": "audio_started",
@@ -685,18 +697,11 @@ async def live_voice(websocket: WebSocket):
                     })
                     continue
 
-                is_limit_reached, remaining_seconds = (
-                    await conversation_repository.get_daily_usage_status(
-                        user_id
-                    )
+                remaining_seconds = max(
+                    0,
+                    math.ceil(quota_deadline - event_loop.time()),
                 )
-                quota_deadline = (
-                    event_loop.time() + remaining_seconds
-                )
-                next_usage_status_refresh = (
-                    event_loop.time() + USAGE_STATUS_REFRESH_SECONDS
-                )
-                if is_limit_reached:
+                if remaining_seconds == 0:
                     await websocket.send_json({
                         "type": "session_expired",
                         "detail": DAILY_VOICE_LIMIT_DETAIL,
@@ -706,6 +711,7 @@ async def live_voice(websocket: WebSocket):
                     return
 
                 audio_started = False
+                validation_started = time.perf_counter()
 
                 if not audio_chunks or total_bytes == 0:
                     audio_chunks = []
@@ -734,6 +740,21 @@ async def live_voice(websocket: WebSocket):
                     })
                     await websocket.close(code=1009)
                     return
+
+                logger.info(
+                    "Saara voice stage completed: stage=audio_upload_validation "
+                    "transport=websocket upload_duration_ms=%.2f "
+                    "validation_duration_ms=%.2f audio_bytes=%d chunks=%d",
+                    (
+                        time.perf_counter() - audio_upload_started_at
+                    ) * 1000
+                    if audio_upload_started_at is not None
+                    else 0.0,
+                    (time.perf_counter() - validation_started) * 1000,
+                    len(audio_data),
+                    chunk_count,
+                )
+                audio_upload_started_at = None
 
                 # Release the upload buffer before processing.
                 audio_chunks = []
@@ -799,7 +820,34 @@ async def live_voice(websocket: WebSocket):
                 pass
 
         if usage_session_id is not None:
-            await conversation_repository.end_daily_voice_session(
-                user_id=user_id,
-                session_id=usage_session_id,
-            )
+            try:
+                await conversation_repository.end_daily_voice_session(
+                    user_id=user_id,
+                    session_id=usage_session_id,
+                )
+            except (
+                ssl.SSLError,
+                httpx.TransportError,
+                ConnectionError,
+                TimeoutError,
+            ):
+                logger.warning(
+                    "Transient error ending the live voice usage session; "
+                    "retrying cleanup once.",
+                    exc_info=True,
+                )
+                try:
+                    await conversation_repository.end_daily_voice_session(
+                        user_id=user_id,
+                        session_id=usage_session_id,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Live voice usage-session cleanup retry failed; "
+                        "WebSocket teardown continues."
+                    )
+            except Exception:
+                logger.exception(
+                    "Live voice usage-session cleanup failed; "
+                    "WebSocket teardown continues."
+                )

@@ -85,6 +85,39 @@ class MemoryService:
         voice_context_cache.invalidate(user_id, "memory")
         return memory
 
+    async def save_extracted_memory(
+        self,
+        user_id: str,
+        content: str,
+        category: str = "general",
+        evidence: Any = None,
+        confidence: float | None = None,
+    ) -> dict[str, Any]:
+        """Persist automatically extracted details after explicit consent."""
+        if not await self.has_memory_consent(user_id):
+            raise PermissionError("Memory consent is required.")
+
+        content = self._validate_content(content)
+        category = self._normalize_category(category)
+
+        if confidence is not None and not 0 <= confidence <= 1:
+            raise ValueError("Confidence must be between 0 and 1.")
+
+        evidence_data = dict(evidence or {})
+        evidence_data["source"] = "conversation"
+        evidence_data["capture_method"] = "automatic_extraction"
+
+        memory = await self.repository.create_memory(
+            user_id=user_id,
+            content=content,
+            category=category,
+            source="conversation",
+            evidence=evidence_data,
+            confidence=confidence,
+        )
+        voice_context_cache.invalidate(user_id, "memory")
+        return memory
+
     async def propose_memory(
         self,
         user_id: str,

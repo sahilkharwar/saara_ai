@@ -9,9 +9,9 @@ import subprocess
 import tempfile
 import time
 import wave
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 from app.modules.conversation_modes import detect_conversation_mode
 from app.repositories.user_repository import user_repository
@@ -35,30 +35,70 @@ from app.services.text_to_speech import (
 from app.services.voice_context_cache import voice_context_cache
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+
+async def _measure_voice_stage(
+    stage: str,
+    operation: Awaitable[_T],
+) -> _T:
+    started = time.perf_counter()
+    try:
+        return await operation
+    finally:
+        logger.info(
+            "Saara voice stage completed: stage=%s duration_ms=%.2f",
+            stage,
+            (time.perf_counter() - started) * 1000,
+        )
 
 
 def resolve_response_language(
     transcript: str,
     conversation_history: list[dict[str, str]] | None = None,
 ) -> str:
-    """Keep the latest explicit language request, otherwise match this turn."""
+    """Keep the conversation language until the user explicitly changes it."""
     explicit_language = detect_explicit_language(transcript)
     if explicit_language:
         return explicit_language
 
-    for message in reversed(conversation_history or []):
+    history = conversation_history or []
+    for message in reversed(history):
         if message.get("role") != "user":
             continue
 
         content = message.get("content")
-        if not isinstance(content, str):
-            continue
+        if isinstance(content, str):
+            explicit_language = detect_explicit_language(content)
+            if explicit_language:
+                return explicit_language
 
-        explicit_language = detect_explicit_language(content)
-        if explicit_language:
-            return explicit_language
+    for message in history:
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if (
+            isinstance(content, str)
+            and _is_substantive_language_sample(content)
+        ):
+            return detect_language(content)
+
+    for message in reversed(history):
+        if message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if (
+            isinstance(content, str)
+            and _is_substantive_language_sample(content)
+        ):
+            return detect_language(content)
 
     return detect_language(transcript)
+
+
+def _is_substantive_language_sample(text: str) -> bool:
+    words = re.findall(r"[A-Za-z]+|[\u0900-\u097F]+", text)
+    return len(words) >= 2 and sum(map(len, words)) >= 4
 
 
 async def get_voice_memory_context(user_id: str | None) -> str:
@@ -70,7 +110,9 @@ async def get_voice_memory_context(user_id: str | None) -> str:
         "memory",
     )
     if cache_hit:
+        logger.info("Saara voice context cache: context=memory result=hit")
         return cached_context
+    logger.info("Saara voice context cache: context=memory result=miss")
     try:
         context = await memory_service.build_consented_memory_context(
             user_id=user_id,
@@ -93,7 +135,9 @@ async def get_voice_identity_context(user_id: str | None) -> str:
         "identity",
     )
     if cache_hit:
+        logger.info("Saara voice context cache: context=identity result=hit")
         return cached_context
+    logger.info("Saara voice context cache: context=identity result=miss")
 
     try:
         user = await user_repository.get_by_id(str(user_id))
@@ -136,7 +180,7 @@ def schedule_memory_extraction(
         "content": assistant_reply,
     })
     task = asyncio.create_task(
-        memory_extraction_service.extract_and_propose(
+        memory_extraction_service.extract_and_save(
             user_id=user_id,
             conversation_history=extraction_history,
         ),
@@ -622,17 +666,17 @@ def _extract_ready_speech(
     buffer: str,
 ) -> tuple[str | None, str]:
     """
-    Extract a complete sentence or natural clause as soon as enough words arrive.
+    Extract a complete sentence or early natural clause as soon as enough words arrive.
     """
     for match in re.finditer(r"(?<=[.!?\u0964])\s+", buffer):
         ready_text = buffer[:match.start()].strip()
-        if len(ready_text) >= 8:
+        if len(ready_text) >= 6:
             remaining = buffer[match.end():]
             return ready_text, remaining
-    if len(buffer) >= 45:
+    if len(buffer) >= 24:
         for match in re.finditer(r"(?<=[,;:])\s+", buffer):
             ready_text = buffer[:match.start() + 1].strip()
-            if len(ready_text) >= 35:
+            if len(ready_text) >= 18 and len(ready_text.split()) >= 3:
                 remaining = buffer[match.end():]
                 return ready_text, remaining
     if len(buffer) > MAX_TTS_CHUNK_LENGTH:
@@ -675,20 +719,32 @@ async def stream_voice_turn(
         stage_started = time.perf_counter()
         transcript, memory_context, identity_context, vocal_delivery_cues = (
             await asyncio.gather(
-                transcribe_audio(
-                    audio_data=audio_data,
-                    filename=filename,
-                    content_type=content_type,
+                _measure_voice_stage(
+                    "transcription",
+                    transcribe_audio(
+                        audio_data=audio_data,
+                        filename=filename,
+                        content_type=content_type,
+                    ),
                 ),
-                get_voice_memory_context(user_id),
-                get_voice_identity_context(user_id),
-                get_vocal_delivery_cues(audio_data),
+                _measure_voice_stage(
+                    "memory_context_lookup",
+                    get_voice_memory_context(user_id),
+                ),
+                _measure_voice_stage(
+                    "identity_context_lookup",
+                    get_voice_identity_context(user_id),
+                ),
+                _measure_voice_stage(
+                    "acoustic_analysis",
+                    get_vocal_delivery_cues(audio_data),
+                ),
             )
         )
-        transcription_ms = (time.perf_counter() - stage_started) * 1000
+        pre_llm_ready_ms = (time.perf_counter() - stage_started) * 1000
         logger.info(
-            "Saara streaming pre-LLM stage completed: duration_ms=%.2f",
-            transcription_ms,
+            "Saara voice stage completed: stage=pre_llm_ready duration_ms=%.2f",
+            pre_llm_ready_ms,
         )
         if not transcript or not transcript.strip():
             raise ValueError("Speech recognition returned an empty transcript.")
@@ -785,7 +841,8 @@ async def stream_voice_turn(
                         (time.perf_counter() - total_started) * 1000,
                     )
                 logger.info(
-                    "Saara TTS segment completed: segment=%d duration_ms=%.2f",
+                    "Saara voice stage completed: "
+                    "stage=tts_chunk_synthesis segment=%d duration_ms=%.2f",
                     sequence,
                     chunk_ms,
                 )
@@ -807,8 +864,21 @@ async def stream_voice_turn(
         # 4. Concurrent Groq -> bounded text queue -> sequential TTS.
         # A small queue overlaps model generation and speech synthesis while
         # applying backpressure so audio generation cannot grow unbounded.
-        speech_queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=2)
+        speech_queue: asyncio.Queue[tuple[str, float] | None] = asyncio.Queue(
+            maxsize=2
+        )
         producer_errors: list[Exception] = []
+
+        async def queue_speech_segment(text: str) -> None:
+            enqueue_started = time.perf_counter()
+            await speech_queue.put((text, time.perf_counter()))
+            logger.info(
+                "Saara TTS queue event: stage=enqueue_duration "
+                "duration_ms=%.2f queue_depth=%d",
+                (time.perf_counter() - enqueue_started) * 1000,
+                speech_queue.qsize(),
+            )
+
         async def produce_speech_segments() -> None:
             nonlocal speech_buffer, response_chars, first_text_logged
             try:
@@ -843,7 +913,7 @@ async def stream_voice_turn(
                         if ready_text is None:
                             break
                         if _has_speakable_content(ready_text):
-                            await speech_queue.put(ready_text)
+                            await queue_speech_segment(ready_text)
                         else:
                             logger.debug(
                                 "Skipping non-speakable streamed TTS fragment. "
@@ -853,7 +923,7 @@ async def stream_voice_turn(
                 if speech_buffer.strip():
                     final_segment = speech_buffer.strip()
                     if _has_speakable_content(final_segment):
-                        await speech_queue.put(final_segment)
+                        await queue_speech_segment(final_segment)
                     else:
                         logger.debug(
                             "Skipping final non-speakable TTS fragment. "
@@ -871,9 +941,16 @@ async def stream_voice_turn(
             name="saara-groq-speech-producer",
         )
         while True:
-            segment_text = await speech_queue.get()
-            if segment_text is None:
+            queued_segment = await speech_queue.get()
+            if queued_segment is None:
                 break
+            segment_text, queued_at = queued_segment
+            logger.info(
+                "Saara TTS queue event: stage=segment_wait "
+                "duration_ms=%.2f queue_depth=%d",
+                (time.perf_counter() - queued_at) * 1000,
+                speech_queue.qsize(),
+            )
             async for event in synthesize_and_emit(segment_text):
                 yield event
         await producer_task
