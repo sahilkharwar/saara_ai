@@ -63,7 +63,6 @@ export default function CompanionDashboard() {
   const [saaraState, setSaaraState] = useState<SaaraState>("idle");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [latestReply, setLatestReply] = useState("");
   const [isInitializing, setIsInitializing] = useState(true);
   const [isSessionActive, setIsSessionActive] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
@@ -802,7 +801,6 @@ export default function CompanionDashboard() {
 
     try {
       setError("");
-      setLatestReply("");
 
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error(
@@ -1066,9 +1064,6 @@ export default function CompanionDashboard() {
                 }
 
                 if (message.type === "response") {
-                  if (typeof message.text === "string") {
-                    setLatestReply(message.text);
-                  }
                   return;
                 }
 
@@ -1146,7 +1141,6 @@ export default function CompanionDashboard() {
               if (event.type === "metadata") return;
 
               if (event.type === "complete") {
-                setLatestReply(event.reply);
                 if (event.remaining_seconds === 0) {
                   setIsSessionExpired(true);
                   stopVoiceSession(
@@ -1559,11 +1553,6 @@ export default function CompanionDashboard() {
           </p>
         )}
 
-        {latestReply && (
-          <p className="saara-reply" aria-live="polite">
-            {latestReply}
-          </p>
-        )}
       </section>
 
       <footer className="saara-footer">

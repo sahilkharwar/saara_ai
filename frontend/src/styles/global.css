@@ -976,18 +976,6 @@ button:active:not(:disabled) {
   line-height: 1.5;
 }
 
-.saara-reply {
-  max-width: min(560px, 92vw);
-  margin: 18px 0 0;
-  padding: 13px 17px;
-  border: 1px solid var(--saara-border);
-  border-radius: 14px;
-  color: var(--saara-text);
-  background: #faf9ff;
-  font-size: 15px;
-  line-height: 1.55;
-}
-
 .saara-footer {
   position: absolute;
   bottom: 24px;
@@ -1269,12 +1257,6 @@ button:active:not(:disabled) {
   max-width: 100%;
   margin-top: 10px;
   font-size: 11px;
-}
-
-.saara-screen.compact .saara-reply {
-  margin-top: 10px;
-  padding: 10px 12px;
-  font-size: 12px;
 }
 
 .saara-screen.compact .saara-footer {

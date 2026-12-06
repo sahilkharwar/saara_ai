@@ -266,6 +266,8 @@ python -m pytest tests -q
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
+For a non-editable install of the backend's runtime dependencies, run `python -m pip install -r requirements.txt` from the repository root. The root requirements file is for the Python backend; install frontend packages separately with npm.
+
 Frontend, in a second terminal:
 
 ```powershell
