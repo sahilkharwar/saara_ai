@@ -62,35 +62,21 @@ def test_current_voice_turn_language_is_explicit(
     assert instruction in prompt
 
 
-@pytest.mark.parametrize(
-    ("model_name", "expected_reasoning"),
-    [
-        ("qwen/qwen3.8-27b", "none"),
-        ("openai/gpt-oss-20b", "low"),
-    ],
-)
-def test_completion_options_disable_or_reduce_model_reasoning(
-    monkeypatch,
-    model_name,
-    expected_reasoning,
-):
-    monkeypatch.setattr(groq_service.settings, "groq_model", model_name)
-
+def test_completion_options_disable_qwen_reasoning():
     options = groq_service._completion_request_options()
 
-    assert options["reasoning_effort"] == expected_reasoning
+    assert options["reasoning_effort"] == "none"
 
 
-def test_completion_options_omit_reasoning_for_non_reasoning_models(monkeypatch):
+def test_completion_options_reject_non_locked_model(monkeypatch):
     monkeypatch.setattr(
         groq_service.settings,
         "groq_model",
         "llama-3.1-8b-instant",
     )
 
-    options = groq_service._completion_request_options()
-
-    assert "reasoning_effort" not in options
+    with pytest.raises(RuntimeError, match="GROQ_MODEL is locked"):
+        groq_service._completion_request_options()
 
 
 def test_voice_prompt_requests_natural_spoken_cadence():

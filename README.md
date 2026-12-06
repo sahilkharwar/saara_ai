@@ -208,7 +208,7 @@ Never commit either `.env` file. Backend configuration is defined in `backend/ap
 | `JWT_ALGORITHM` | No | `HS256`. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | No | `30` (1–1440). |
 | `GROQ_API_KEY` | Yes for production AI | Server-side Groq credential. |
-| `GROQ_MODEL` | No | `qwen/qwen3.8-27b`. |
+| `GROQ_MODEL` | No | Locked to `qwen/qwen3.8-27b`; any other value fails configuration validation. |
 | `GROQ_TEMPERATURE` | No | `0.7` (0–2). |
 | `GROQ_MAX_TOKENS` | No | Legacy setting (`1024`, 1–8192); current chat completions use the fixed voice cap of 112 and do not read this field. |
 | `CARTESIA_API_KEY` | Yes for primary TTS | Server-side Cartesia credential. Required in production unless Edge fallback is explicitly enabled. |

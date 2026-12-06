@@ -13,6 +13,18 @@ def _settings(**overrides):
     return Settings(_env_file=None, **values)
 
 
+def test_groq_model_defaults_to_locked_qwen_model():
+    assert _settings().groq_model == "qwen/qwen3.8-27b"
+
+
+def test_groq_model_rejects_other_model_overrides():
+    with pytest.raises(
+        ValidationError,
+        match="GROQ_MODEL is locked to qwen/qwen3.8-27b",
+    ):
+        _settings(groq_model="llama-3.1-8b-instant")
+
+
 def test_cors_origins_reject_wildcards_and_non_origin_paths():
     with pytest.raises(ValidationError, match="explicit HTTP\\(S\\) origins"):
         _settings(cors_origins=["*"])

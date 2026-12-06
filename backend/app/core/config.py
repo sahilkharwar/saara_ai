@@ -7,6 +7,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+GROQ_MODEL = "qwen/qwen3.8-27b"
 
 
 class Settings(BaseSettings):
@@ -45,7 +46,7 @@ class Settings(BaseSettings):
 
     # Groq AI
     groq_api_key: str | None = None
-    groq_model: str = "qwen/qwen3.8-27b"
+    groq_model: str = GROQ_MODEL
     groq_temperature: float = Field(default=0.7, ge=0, le=2)
     groq_max_tokens: int = Field(default=1024, ge=1, le=8192)
 
@@ -114,6 +115,15 @@ class Settings(BaseSettings):
             if normalized not in normalized_origins:
                 normalized_origins.append(normalized)
         return normalized_origins
+
+    @field_validator("groq_model")
+    @classmethod
+    def validate_groq_model(cls, model: str) -> str:
+        if model != GROQ_MODEL:
+            raise ValueError(
+                f"GROQ_MODEL is locked to {GROQ_MODEL}."
+            )
+        return model
 
     @model_validator(mode="after")
     def validate_production_configuration(self) -> "Settings":

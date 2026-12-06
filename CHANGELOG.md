@@ -19,7 +19,7 @@ These updates are code/documentation changes in the working release. They do not
 
 ### Added / changed
 
-- **Groq model/default and rate-limit handling:** Set the configured default to `qwen/qwen3.8-27b`, keep `reasoning_effort="none"` for Qwen 3, cap voice replies at 112 completion tokens, trim request history/memory context, and gate Eternia product knowledge to relevant questions/page context. Groq `429` responses are not automatically retried; selected transient connection/timeout/5xx failures receive a bounded retry with diagnostic logging.
+- **Groq model/default and rate-limit handling:** Lock `GROQ_MODEL` to `qwen/qwen3.8-27b` and fail configuration validation for any other value, keep `reasoning_effort="none"`, cap voice replies at 112 completion tokens, trim request history/memory context, and gate Eternia product knowledge to relevant questions/page context. Groq `429` responses are not automatically retried; selected transient connection/timeout/5xx failures receive a bounded retry with diagnostic logging.
 - **Streaming voice delivery:** Keep Groq's asynchronous client reused and overlap streamed text generation with sequential TTS chunk synthesis through a bounded queue. Emit stage timings for upload/validation, transcription, context lookup, first token/text/audio, chunk synthesis/queueing, and total turn duration.
 - **Strict TTS voice/provider selection:** Cartesia uses only `settings.cartesia_model` and the configured English or Hindi/Hinglish voice ID. English is locked to `db6b0ed5-d5d3-463d-ae85-518a07d3c2b4` by default and in the safe env template. Missing language-specific IDs fail closed rather than borrowing the other language's voice. Edge TTS is an explicitly configured fallback and is disabled by default; enabling it logs the fallback provider, language, and configured voice without logging response text or credentials.
 - **Language locking:** Keep the established `en`, `hinglish`, or `hi` response language across turns and change only on explicit language requests. Prompts enforce English-only, Roman Hinglish, or Devanagari Hindi output with consistent feminine first-person language.
@@ -30,7 +30,7 @@ These updates are code/documentation changes in the working release. They do not
 
 ### Verification and remaining acceptance
 
-- Backend: `python -m pytest tests -q` — **169 passed**, two dependency deprecation warnings.
+- Backend: `python -m pytest tests -q` — **170 passed**, two dependency deprecation warnings.
 - Frontend: `npm run build` — passed; Vite reports the existing `__dirname` configuration warning.
 - Python: scoped Ruff `E`/`F`/`I` checks on changed backend modules/tests — passed.
 - Repository: `git diff --check` passes after this documentation whitespace cleanup.

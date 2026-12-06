@@ -7,7 +7,7 @@ from typing import TypeVar
 
 from groq import APIConnectionError, APIStatusError, APITimeoutError, AsyncGroq
 
-from app.core.config import settings
+from app.core.config import GROQ_MODEL, settings
 from app.modules.conversation_modes import ConversationMode
 
 logger = logging.getLogger(__name__)
@@ -104,19 +104,16 @@ async def _with_groq_retry(
 
 
 def _completion_request_options() -> dict[str, object]:
-    """Return Groq options compatible with the configured model."""
+    """Return options for the locked Groq model."""
+    if settings.groq_model != GROQ_MODEL:
+        raise RuntimeError(
+            f"GROQ_MODEL is locked to {GROQ_MODEL}."
+        )
+
     options: dict[str, object] = {
         "max_completion_tokens": VOICE_MAX_COMPLETION_TOKENS,
+        "reasoning_effort": "none",
     }
-
-    model_name = str(settings.groq_model).lower()
-
-    if "qwen3" in model_name:
-        options["reasoning_effort"] = "none"
-    elif model_name.startswith("openai/gpt-oss-"):
-        options["reasoning_effort"] = "low"
-        options["include_reasoning"] = False
-
     return options
 
 
