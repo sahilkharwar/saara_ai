@@ -213,7 +213,7 @@ Never commit either `.env` file. Backend configuration is defined in `backend/ap
 | `GROQ_MAX_TOKENS` | No | Legacy setting (`1024`, 1–8192); current chat completions use the fixed voice cap of 112 and do not read this field. |
 | `CARTESIA_API_KEY` | Yes for primary TTS | Server-side Cartesia credential. Required in production unless Edge fallback is explicitly enabled. |
 | `CARTESIA_MODEL` | No | `sonic-3.6`; the selected primary model. |
-| `CARTESIA_ENGLISH_VOICE_ID` | With Cartesia | Explicit English Cartesia voice ID; no Hindi/English substitution. |
+| `CARTESIA_ENGLISH_VOICE_ID` | With Cartesia | English Cartesia voice ID; defaults to `db6b0ed5-d5d3-463d-ae85-518a07d3c2b4`; no Hindi/English substitution. |
 | `CARTESIA_HINDI_VOICE_ID` | With Cartesia | Explicit Hindi/Hinglish Cartesia voice ID. |
 | `CARTESIA_TIMEOUT_SECONDS` | No | `10` seconds (1–60). |
 | `CARTESIA_FALLBACK_ENABLED` | No | `false`. Set `true` only to explicitly permit Edge TTS after Cartesia failure or when Cartesia is unavailable. |

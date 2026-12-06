@@ -77,6 +77,15 @@ def test_cartesia_requires_explicit_language_voice_ids():
         )
 
 
+def test_english_cartesia_voice_default_is_locked():
+    config = _settings()
+
+    assert (
+        config.cartesia_english_voice_id
+        == "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"
+    )
+
+
 def test_production_requires_cartesia_or_explicit_fallback():
     with pytest.raises(
         ValidationError,

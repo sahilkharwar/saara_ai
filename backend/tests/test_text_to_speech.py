@@ -366,6 +366,32 @@ def test_cartesia_hindi_voice_never_defaults_to_english(monkeypatch):
         text_to_speech._resolve_cartesia_voice_and_language("hi")
 
 
+def test_english_cartesia_voice_resolves_exact_id_without_language_fallback(
+    monkeypatch,
+):
+    english_voice_id = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"
+    hindi_voice_id = "configured-hindi-id"
+    monkeypatch.setattr(
+        text_to_speech.settings,
+        "cartesia_english_voice_id",
+        english_voice_id,
+    )
+    monkeypatch.setattr(
+        text_to_speech.settings,
+        "cartesia_hindi_voice_id",
+        hindi_voice_id,
+    )
+
+    assert text_to_speech._resolve_cartesia_voice_and_language("en") == (
+        english_voice_id,
+        "en",
+    )
+    assert text_to_speech._resolve_cartesia_voice_and_language("hi") == (
+        hindi_voice_id,
+        "hi",
+    )
+
+
 def test_unconfigured_cartesia_voice_override_is_rejected(monkeypatch):
     monkeypatch.setattr(
         text_to_speech.settings,

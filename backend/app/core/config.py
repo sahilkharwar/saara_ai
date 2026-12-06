@@ -53,7 +53,9 @@ class Settings(BaseSettings):
     cartesia_api_key: str | None = None
     cartesia_model: str = "sonic-3.6"
     cartesia_hindi_voice_id: str | None = None
-    cartesia_english_voice_id: str | None = None
+    cartesia_english_voice_id: str | None = (
+        "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"
+    )
     cartesia_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     cartesia_fallback_enabled: bool = False
     edge_tts_english_voice: str = "en-US-JennyNeural"
