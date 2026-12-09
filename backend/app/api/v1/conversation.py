@@ -19,7 +19,10 @@ from app.schemas.conversation import (
 )
 from app.services.groq_service import generate_reply
 from app.services.memory_service import memory_service
-from app.services.voice_service import schedule_memory_extraction
+from app.services.voice_service import (
+    resolve_response_language,
+    schedule_memory_extraction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +109,7 @@ async def create_conversation(
     )
 
     print(
-        f"[SAARA] New conversation created: {conversation['id']}",
+        f"[MIZU] New conversation created: {conversation['id']}",
         flush=True,
     )
 
@@ -151,7 +154,7 @@ async def send_message(
     user_id = get_authenticated_user_id(current_user)
 
     print(
-        f"\n[SAARA] Incoming message for conversation: {conversation_id}",
+        f"\n[MIZU] Incoming message for conversation: {conversation_id}",
         flush=True,
     )
 
@@ -169,7 +172,7 @@ async def send_message(
             detail="Conversation not found.",
         )
 
-    print("[SAARA] User message saved.", flush=True)
+    print("[MIZU] User message saved.", flush=True)
 
     # 2. Retrieve conversation history.
     history_result = await conversation_repository.get_messages(
@@ -196,6 +199,11 @@ async def send_message(
         for message in messages
         if message.get("role") in {"user", "assistant"}
     ]
+    response_language = resolve_response_language(
+        payload.content,
+        conversation_history,
+    )
+    print(f"[MIZU LANGUAGE] Selected: {response_language}", flush=True)
 
     # 4. Detect conversation mode.
     selected_mode = detect_conversation_mode(
@@ -203,7 +211,7 @@ async def send_message(
     )
 
     print(
-        f"[SAARA MODE] Selected: {selected_mode.value}",
+        f"[MIZU MODE] Selected: {selected_mode.value}",
         flush=True,
     )
 
@@ -211,13 +219,13 @@ async def send_message(
     memory_context = await get_consented_memory_context(user_id)
 
     if memory_context:
-        print("[SAARA MEMORY] Consented memory context loaded.", flush=True)
+        print("[MIZU MEMORY] Consented memory context loaded.", flush=True)
     else:
-        print("[SAARA MEMORY] No available consented memory.", flush=True)
+        print("[MIZU MEMORY] No available consented memory.", flush=True)
 
     # 6. Generate mode-aware AI response with optional memory context.
     try:
-        print("[SAARA AI] Generating response...", flush=True)
+        print("[MIZU AI] Generating response...", flush=True)
 
         assistant_content = await generate_reply(
             conversation_history=conversation_history,
@@ -225,24 +233,25 @@ async def send_message(
             memory_context=memory_context or None,
             identity_context=get_authenticated_identity_context(current_user),
             page_context=payload.page_context,
+            response_language=response_language,
         )
 
-        print("[SAARA AI] Response generated successfully.", flush=True)
+        print("[MIZU AI] Response generated successfully.", flush=True)
 
     except Exception:
         logger.exception(
-            "Saara AI response generation failed."
+            "Mizu AI response generation failed."
         )
 
         print(
-            "[SAARA ERROR] AI response generation failed.",
+            "[MIZU ERROR] AI response generation failed.",
             flush=True,
         )
 
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "Saara is temporarily unable to generate a response. "
+                "Mizu is temporarily unable to generate a response. "
                 "Your message has been saved. Please try again."
             ),
         )
@@ -261,7 +270,7 @@ async def send_message(
             detail="Conversation not found.",
         )
 
-    print("[SAARA] Assistant response saved.", flush=True)
+    print("[MIZU] Assistant response saved.", flush=True)
 
     # Schedule consent-checked memory extraction without delaying the reply.
     try:
@@ -273,7 +282,7 @@ async def send_message(
     except Exception:
         logger.exception("Unable to schedule text conversation memory extraction.")
 
-    print("[SAARA] Conversation request completed.\n", flush=True)
+    print("[MIZU] Conversation request completed.\n", flush=True)
 
     # 8. Return response to the voice client.
     return {

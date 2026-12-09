@@ -20,7 +20,7 @@ import {
   type EterniaPageContext,
 } from "../../lib/eterniaContext";
 
-type SaaraState = "idle" | "listening" | "thinking" | "speaking";
+type MizuState = "idle" | "listening" | "thinking" | "speaking";
 
 const AUDIO_TYPES = [
   "audio/webm;codecs=opus",
@@ -36,7 +36,7 @@ const SPEECH_END_SILENCE_MS = 850;
 const BARGE_IN_SUSTAINED_SPEECH_MS = 600;
 const BARGE_IN_PAUSE_TOLERANCE_MS = 120;
 const DAILY_VOICE_LIMIT_MESSAGE =
-  "Your 4-hour daily chat limit with Saara has ended. Come back tomorrow to continue.";
+  "Your 4-hour daily chat limit with Mizu has ended. Come back tomorrow to continue.";
 
 function getSupportedAudioType(): string {
   if (typeof MediaRecorder === "undefined") return "";
@@ -60,7 +60,7 @@ export default function CompanionDashboard() {
     };
   }, []);
 
-  const [saaraState, setSaaraState] = useState<SaaraState>("idle");
+  const [mizuState, setMizuState] = useState<MizuState>("idle");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [isInitializing, setIsInitializing] = useState(true);
@@ -108,7 +108,7 @@ export default function CompanionDashboard() {
 
         setIsSessionExpired(usage.is_limit_reached);
       } catch (loadError) {
-        console.error("Unable to load daily Saara voice usage:", loadError);
+        console.error("Unable to load daily Mizu voice usage:", loadError);
         if (!cancelled) {
           setDailyUsageError(
             "Daily chat availability could not be checked. Try again.",
@@ -219,7 +219,7 @@ export default function CompanionDashboard() {
         }
       })
       .catch((loadError) => {
-        console.error("Unable to load Saara memory consent:", loadError);
+        console.error("Unable to load Mizu memory consent:", loadError);
 
         if (!cancelled) {
           setError(
@@ -276,7 +276,7 @@ export default function CompanionDashboard() {
           setError(
             err instanceof Error
               ? err.message
-              : "Unable to initialize Saara.",
+              : "Unable to initialize Mizu.",
           );
         }
       } finally {
@@ -343,7 +343,7 @@ export default function CompanionDashboard() {
     }
   }
 
-  // Saara stays active until the user explicitly closes the voice session.
+  // Mizu stays active until the user explicitly closes the voice session.
   // Keep this helper so existing recording flow calls remain simple.
   function scheduleInactivityTimer() {
     clearInactivityTimer();
@@ -425,7 +425,7 @@ export default function CompanionDashboard() {
       playbackContextRef.current = null;
     }
 
-    setSaaraState("idle");
+    setMizuState("idle");
 
     if (message) {
       setError(message);
@@ -459,7 +459,7 @@ export default function CompanionDashboard() {
 
       window.speechSynthesis.cancel();
       playbackActiveRef.current = true;
-      setSaaraState("speaking");
+      setMizuState("speaking");
       window.speechSynthesis.speak(utterance);
     });
   }
@@ -511,7 +511,7 @@ export default function CompanionDashboard() {
     }
 
     busyRef.current = false;
-    setSaaraState("listening");
+    setMizuState("listening");
   }
 
   function startUtteranceRecording() {
@@ -521,7 +521,7 @@ export default function CompanionDashboard() {
       return;
     }
 
-    // Recording is allowed during playback, but not while Saara is only thinking.
+    // Recording is allowed during playback, but not while Mizu is only thinking.
     if (busyRef.current && !playbackActiveRef.current) {
       return;
     }
@@ -582,7 +582,7 @@ export default function CompanionDashboard() {
 
         if (discardRecording) {
           if (busyRef.current && playbackActiveRef.current) {
-            setSaaraState("speaking");
+            setMizuState("speaking");
           }
           return;
         }
@@ -590,20 +590,20 @@ export default function CompanionDashboard() {
         if (recordingLimitReachedRef.current) {
           recordingLimitReachedRef.current = false;
           setError("Recording exceeded the 15 MB audio limit.");
-          setSaaraState("listening");
+          setMizuState("listening");
           scheduleInactivityTimer();
           return;
         }
 
         if (audioBlob.size === 0) {
-          setSaaraState("listening");
+          setMizuState("listening");
           scheduleInactivityTimer();
           return;
         }
 
         if (audioBlob.size > MAX_AUDIO_SIZE_BYTES) {
           setError("Recording is too large. Please try again.");
-          setSaaraState("listening");
+          setMizuState("listening");
           scheduleInactivityTimer();
           return;
         }
@@ -614,7 +614,7 @@ export default function CompanionDashboard() {
       recorder.start(250);
 
       setIsRecording(true);
-      setSaaraState(
+      setMizuState(
         busyRef.current && playbackActiveRef.current
           ? "speaking"
           : "listening",
@@ -626,7 +626,7 @@ export default function CompanionDashboard() {
           : "Unable to start audio recording.",
       );
 
-      setSaaraState("listening");
+      setMizuState("listening");
       scheduleInactivityTimer();
     }
   }
@@ -644,7 +644,7 @@ export default function CompanionDashboard() {
       const canListenForBargeIn =
         busyRef.current && playbackActiveRef.current;
 
-      // Keep the analyser running while Saara is speaking.
+      // Keep the analyser running while Mizu is speaking.
       // Do not start recording while she is only thinking.
       if (busyRef.current && !canListenForBargeIn) {
         speechStartRef.current = null;
@@ -763,7 +763,7 @@ export default function CompanionDashboard() {
             silenceStartRef.current = null;
 
             if (recorder?.state === "recording") {
-              setSaaraState("thinking");
+              setMizuState("thinking");
               recorder.stop();
             }
           }
@@ -858,19 +858,19 @@ export default function CompanionDashboard() {
 
       setIsSessionActive(true);
       setIsRecording(false);
-      setSaaraState("listening");
+      setMizuState("listening");
 
       scheduleInactivityTimer();
       monitorVoiceActivity();
     } catch (err) {
       releaseMicrophone();
 
-      setSaaraState("idle");
+      setMizuState("idle");
 
       setError(
         err instanceof Error
           ? err.message
-          : "Unable to activate Saara's microphone.",
+          : "Unable to activate Mizu's microphone.",
       );
     }
   }
@@ -890,7 +890,7 @@ export default function CompanionDashboard() {
       clientTurnSettledLoggedRef.current = true;
       const turnStartedAt = voiceTurnStartedAtRef.current;
       console.info(
-        `Saara voice client turn_settled_ms=${
+        `Mizu voice client turn_settled_ms=${
           turnStartedAt === null
             ? "unknown"
             : (performance.now() - turnStartedAt).toFixed(2)
@@ -901,7 +901,7 @@ export default function CompanionDashboard() {
     busyRef.current = false;
     playbackActiveRef.current = false;
     streamAbortControllerRef.current = null;
-    setSaaraState("listening");
+    setMizuState("listening");
     scheduleInactivityTimer();
   }
 
@@ -970,13 +970,13 @@ export default function CompanionDashboard() {
 
       playbackActiveRef.current = true;
       source.start(startAt);
-      setSaaraState("speaking");
+      setMizuState("speaking");
       if (!firstAudioPlaybackLoggedRef.current) {
         firstAudioPlaybackLoggedRef.current = true;
         const turnStartedAt = voiceTurnStartedAtRef.current;
         const now = performance.now();
         console.info(
-          `Saara voice client first_audio_playback_ms=${
+          `Mizu voice client first_audio_playback_ms=${
             turnStartedAt === null ? "unknown" : (now - turnStartedAt).toFixed(2)
           } decode_and_schedule_ms=${(now - playbackStartedAt).toFixed(2)} ` +
           `audio_bytes=${audio.byteLength}`,
@@ -986,8 +986,8 @@ export default function CompanionDashboard() {
       if (mountedRef.current && sessionActiveRef.current) {
         setError(
           err instanceof Error
-            ? `Unable to play Saara's audio: ${err.message}`
-            : "Unable to play Saara's audio response.",
+            ? `Unable to play Mizu's audio: ${err.message}`
+            : "Unable to play Mizu's audio response.",
         );
       }
     } finally {
@@ -1004,7 +1004,7 @@ export default function CompanionDashboard() {
     firstAudioPlaybackLoggedRef.current = false;
     clientTurnSettledLoggedRef.current = false;
     console.info(
-      `Saara voice client turn submitted: audio_bytes=${audioBlob.size}`,
+      `Mizu voice client turn submitted: audio_bytes=${audioBlob.size}`,
     );
     busyRef.current = true;
     clearInactivityTimer();
@@ -1021,10 +1021,10 @@ export default function CompanionDashboard() {
       : mimeType.includes("mp4")
         ? "m4a"
         : "wav";
-    const filename = `saara_recording.${extension}`;
+    const filename = `mizu_recording.${extension}`;
 
     try {
-      setSaaraState("thinking");
+      setMizuState("thinking");
       setError("");
 
       if (!voiceLiveSessionRef.current) {
@@ -1058,7 +1058,7 @@ export default function CompanionDashboard() {
                   stopVoiceSession(
                     typeof message.detail === "string"
                       ? message.detail
-                      : "Your 4-hour daily chat limit with Saara has ended. Come back tomorrow to continue.",
+                      : "Your 4-hour daily chat limit with Mizu has ended. Come back tomorrow to continue.",
                   );
                   return;
                 }
@@ -1084,7 +1084,7 @@ export default function CompanionDashboard() {
                   setError(
                     typeof message.detail === "string"
                       ? message.detail
-                      : "Saara could not process your voice.",
+                      : "Mizu could not process your voice.",
                   );
                   finishProgressivePlayback();
                 }
@@ -1094,7 +1094,7 @@ export default function CompanionDashboard() {
                   firstAudioReceivedLoggedRef.current = true;
                   const turnStartedAt = voiceTurnStartedAtRef.current;
                   console.info(
-                    `Saara voice client first_audio_received_ms=${
+                    `Mizu voice client first_audio_received_ms=${
                       turnStartedAt === null
                         ? "unknown"
                         : (performance.now() - turnStartedAt).toFixed(2)
@@ -1112,25 +1112,25 @@ export default function CompanionDashboard() {
                   busyRef.current
                 ) {
                   playbackStreamCompleteRef.current = true;
-                  setError("Saara's live connection closed. Please speak again.");
+                  setError("Mizu's live connection closed. Please speak again.");
                   finishProgressivePlayback();
                 }
               },
             },
           );
           console.info(
-            `Saara voice client live_connect_ms=${(
+            `Mizu voice client live_connect_ms=${(
               performance.now() - connectionStartedAt
             ).toFixed(2)} result=connected`,
           );
         } catch (connectionError) {
           console.info(
-            `Saara voice client live_connect_ms=${(
+            `Mizu voice client live_connect_ms=${(
               performance.now() - connectionStartedAt
             ).toFixed(2)} result=http_fallback`,
           );
           console.warn(
-            "Saara live voice connection unavailable; using HTTP fallback.",
+            "Mizu live voice connection unavailable; using HTTP fallback.",
             connectionError,
           );
           await streamVoiceAudio(conversationId, audioBlob, filename, {
@@ -1153,7 +1153,7 @@ export default function CompanionDashboard() {
 
                   if (!played) {
                     setError(
-                      "Saara replied in text, but audio is temporarily unavailable.",
+                      "Mizu replied in text, but audio is temporarily unavailable.",
                     );
                   }
                 }
@@ -1169,7 +1169,7 @@ export default function CompanionDashboard() {
                 firstAudioReceivedLoggedRef.current = true;
                 const turnStartedAt = voiceTurnStartedAtRef.current;
                 console.info(
-                  `Saara voice client first_audio_received_ms=${
+                  `Mizu voice client first_audio_received_ms=${
                     turnStartedAt === null
                       ? "unknown"
                       : (audioReceivedAt - turnStartedAt).toFixed(2)
@@ -1236,13 +1236,13 @@ export default function CompanionDashboard() {
                 };
                 playbackActiveRef.current = true;
                 source.start(startAt);
-                setSaaraState("speaking");
+                setMizuState("speaking");
                 if (!firstAudioPlaybackLoggedRef.current) {
                   firstAudioPlaybackLoggedRef.current = true;
                   const turnStartedAt = voiceTurnStartedAtRef.current;
                   const now = performance.now();
                   console.info(
-                    `Saara voice client first_audio_playback_ms=${
+                    `Mizu voice client first_audio_playback_ms=${
                       turnStartedAt === null ? "unknown" : (now - turnStartedAt).toFixed(2)
                     } decode_and_schedule_ms=${(now - audioReceivedAt).toFixed(2)} ` +
                     `audio_bytes=${bytes.byteLength}`,
@@ -1283,7 +1283,7 @@ export default function CompanionDashboard() {
       setError(
         err instanceof Error
           ? err.message
-          : "Saara could not process your voice.",
+          : "Mizu could not process your voice.",
       );
       if (
         err instanceof Error &&
@@ -1295,7 +1295,7 @@ export default function CompanionDashboard() {
       }
       playbackStreamCompleteRef.current = true;
       busyRef.current = false;
-      setSaaraState("listening");
+      setMizuState("listening");
     } finally {
       if (streamAbortControllerRef.current === controller) {
         streamAbortControllerRef.current = null;
@@ -1311,11 +1311,11 @@ export default function CompanionDashboard() {
     }
   }
 
-  const stateLabel: Record<SaaraState, string> = {
+  const stateLabel: Record<MizuState, string> = {
     idle: "Ready to talk",
     listening: "Listening",
-    thinking: "Saara is thinking",
-    speaking: "Saara is speaking",
+    thinking: "Mizu is thinking",
+    speaking: "Mizu is speaking",
   };
   const statusText = isInitializing
     ? "Preparing your experience"
@@ -1327,15 +1327,15 @@ export default function CompanionDashboard() {
           ? "Daily chat limit reached"
           : !conversationId
             ? "Connection unavailable"
-            : stateLabel[saaraState];
+            : stateLabel[mizuState];
   const descriptionText = isSessionExpired
     ? DAILY_VOICE_LIMIT_MESSAGE
     : dailyUsageError
       ? "Please retry the daily limit check before starting a voice session."
       : isSessionActive
-        ? saaraState === "thinking"
+        ? mizuState === "thinking"
           ? "Give me a moment. I'm thinking."
-          : saaraState === "speaking"
+          : mizuState === "speaking"
             ? "I'm speaking. You can interrupt me."
             : "Speak naturally. I'm listening and ready to respond."
         : "Start a conversation with me. Just speak, and I'll respond.";
@@ -1343,7 +1343,7 @@ export default function CompanionDashboard() {
   return (
     <main
       ref={screenRef}
-      className={`saara-screen ${isCompact ? "compact" : "expanded"}`}
+      className={`mizu-screen ${isCompact ? "compact" : "expanded"}`}
     >
       {showOnboarding && user && (
         <OnboardingModal
@@ -1355,19 +1355,19 @@ export default function CompanionDashboard() {
 
       <button
         type="button"
-        className="saara-window-toggle"
+        className="mizu-window-toggle"
         onClick={() => setIsCompact((current) => !current)}
-        aria-label={isCompact ? "Expand Saara" : "Minimize Saara"}
-        title={isCompact ? "Expand Saara" : "Minimize Saara"}
+        aria-label={isCompact ? "Expand Mizu" : "Minimize Mizu"}
+        title={isCompact ? "Expand Mizu" : "Minimize Mizu"}
       >
         {isCompact ? "↗" : "−"}
       </button>
 
-      <header className="saara-brand">
-        <div className="saara-brand-name">
-          SAARA<span>.</span>
+      <header className="mizu-brand">
+        <div className="mizu-brand-name">
+          MIZU<span>.</span>
         </div>
-        <div className="saara-brand-caption">YOUR AI COMPANION</div>
+        <div className="mizu-brand-caption">YOUR AI COMPANION</div>
 
       </header>
 
@@ -1382,7 +1382,7 @@ export default function CompanionDashboard() {
         )}
 
       <style>{`
-        .saara-voice-visual {
+        .mizu-voice-visual {
           width: min(72vw, 360px);
           aspect-ratio: 1;
           display: grid;
@@ -1391,7 +1391,7 @@ export default function CompanionDashboard() {
           margin: 0 auto 2rem;
           isolation: isolate;
         }
-        .saara-voice-orb {
+        .mizu-voice-orb {
           width: 54%;
           aspect-ratio: 1;
           border-radius: 50%;
@@ -1399,74 +1399,74 @@ export default function CompanionDashboard() {
           background: radial-gradient(circle at 34% 28%, #ffffff 0%, #f3edff 9%, #c4b5fd 30%, #8b5cf6 54%, #5b21b6 78%, #2e1065 100%);
           box-shadow: 0 0 30px rgba(124, 58, 237, .24), 0 0 70px rgba(91, 33, 182, .14), inset -15px -18px 30px rgba(46, 16, 101, .24), inset 10px 12px 24px rgba(255,255,255,.72);
           transition: transform .35s ease, filter .35s ease;
-          animation: saara-orb-float 5s ease-in-out infinite;
+          animation: mizu-orb-float 5s ease-in-out infinite;
         }
-        .saara-voice-orb::before, .saara-voice-orb::after {
+        .mizu-voice-orb::before, .mizu-voice-orb::after {
           content: "";
           position: absolute;
           inset: -17%;
           border-radius: 50%;
           border: 1px solid rgba(124, 58, 237, .22);
           transform: rotateX(68deg) rotateZ(-22deg);
-          animation: saara-orb-ring 9s linear infinite;
+          animation: mizu-orb-ring 9s linear infinite;
         }
-        .saara-voice-orb::after {
+        .mizu-voice-orb::after {
           inset: -29%;
           border-color: rgba(91, 33, 182, .16);
           transform: rotateX(68deg) rotateZ(38deg);
           animation-duration: 13s;
           animation-direction: reverse;
         }
-        .saara-voice-visual.listening .saara-voice-orb { transform: scale(1.05); filter: saturate(1.12); }
-        .saara-voice-visual.thinking .saara-voice-orb { animation-duration: 1.8s; filter: brightness(1.04) saturate(1.15); }
-        .saara-voice-visual.speaking .saara-voice-orb { animation-duration: 1.1s; transform: scale(1.09); filter: brightness(1.08) saturate(1.2); }
-        .saara-voice-orb-core {
+        .mizu-voice-visual.listening .mizu-voice-orb { transform: scale(1.05); filter: saturate(1.12); }
+        .mizu-voice-visual.thinking .mizu-voice-orb { animation-duration: 1.8s; filter: brightness(1.04) saturate(1.15); }
+        .mizu-voice-visual.speaking .mizu-voice-orb { animation-duration: 1.1s; transform: scale(1.09); filter: brightness(1.08) saturate(1.2); }
+        .mizu-voice-orb-core {
           position: absolute;
           inset: 19%;
           border-radius: 50%;
           background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.92), rgba(221,214,254,.34) 38%, rgba(124,58,237,.08) 72%);
           filter: blur(2px);
         }
-        .saara-voice-ripple {
+        .mizu-voice-ripple {
           position: absolute;
           inset: 5%;
           border-radius: 50%;
           border: 1px solid rgba(124, 58, 237, .16);
-          animation: saara-ripple 3.2s ease-out infinite;
+          animation: mizu-ripple 3.2s ease-out infinite;
         }
-        .saara-voice-visual.speaking .saara-voice-ripple,
-        .saara-voice-visual.listening .saara-voice-ripple { animation-duration: 1.5s; }
-        .saara-voice-ripple:nth-child(2) { animation-delay: 1.6s; }
-        @keyframes saara-orb-float { 0%,100% { translate: 0 0; } 50% { translate: 0 -9px; } }
-        @keyframes saara-orb-ring { to { rotate: 360deg; } }
-        @keyframes saara-ripple { 0% { transform: scale(.72); opacity: .65; } 100% { transform: scale(1.45); opacity: 0; } }
+        .mizu-voice-visual.speaking .mizu-voice-ripple,
+        .mizu-voice-visual.listening .mizu-voice-ripple { animation-duration: 1.5s; }
+        .mizu-voice-ripple:nth-child(2) { animation-delay: 1.6s; }
+        @keyframes mizu-orb-float { 0%,100% { translate: 0 0; } 50% { translate: 0 -9px; } }
+        @keyframes mizu-orb-ring { to { rotate: 360deg; } }
+        @keyframes mizu-ripple { 0% { transform: scale(.72); opacity: .65; } 100% { transform: scale(1.45); opacity: 0; } }
         @media (prefers-reduced-motion: reduce) {
-          .saara-voice-orb, .saara-voice-orb::before, .saara-voice-orb::after, .saara-ripple { animation: none !important; }
+          .mizu-voice-orb, .mizu-voice-orb::before, .mizu-voice-orb::after, .mizu-ripple { animation: none !important; }
         }
       `}</style>
 
-      <section className="saara-experience">
-        <div className={`saara-voice-visual ${saaraState}`} aria-hidden="true">
-          <div className="saara-voice-ripple" />
-          <div className="saara-voice-ripple" />
-          <div className="saara-voice-orb">
-            <div className="saara-voice-orb-core" />
+      <section className="mizu-experience">
+        <div className={`mizu-voice-visual ${mizuState}`} aria-hidden="true">
+          <div className="mizu-voice-ripple" />
+          <div className="mizu-voice-ripple" />
+          <div className="mizu-voice-orb">
+            <div className="mizu-voice-orb-core" />
           </div>
         </div>
 
-        <h1 className="saara-heading">I’m Saara.</h1>
+        <h1 className="mizu-heading">I’m Mizu.</h1>
 
-        <div className={`saara-status ${saaraState}`} aria-live="polite">
-          <span className="saara-status-indicator" />
+        <div className={`mizu-status ${mizuState}`} aria-live="polite">
+          <span className="mizu-status-indicator" />
           <span>{statusText}</span>
         </div>
 
-        <p className="saara-description">{descriptionText}</p>
+        <p className="mizu-description">{descriptionText}</p>
 
         {dailyUsageError && (
           <button
             type="button"
-            className="saara-session-button speak"
+            className="mizu-session-button speak"
             onClick={() => {
               setDailyUsageError("");
               setIsLoadingDailyUsage(true);
@@ -1482,7 +1482,7 @@ export default function CompanionDashboard() {
                 })
                 .catch((retryError) => {
                   console.error(
-                    "Unable to retry daily Saara voice usage:",
+                    "Unable to retry daily Mizu voice usage:",
                     retryError,
                   );
                   setDailyUsageError(
@@ -1497,7 +1497,7 @@ export default function CompanionDashboard() {
         )}
 
         <button
-          className={`saara-session-button ${
+          className={`mizu-session-button ${
             isSessionActive ? "stop" : "speak"
           }`}
           onClick={toggleVoiceSession}
@@ -1509,19 +1509,19 @@ export default function CompanionDashboard() {
             isSessionExpired
           }
           aria-label={
-            isSessionActive ? "Stop session" : "Start speaking with Saara"
+            isSessionActive ? "Stop session" : "Start speaking with Mizu"
           }
-          title={isSessionActive ? "Stop session" : "Speak with Saara"}
+          title={isSessionActive ? "Stop session" : "Speak with Mizu"}
         >
           {isSessionActive ? (
             <>
-              <span className="saara-stop-icon" aria-hidden="true" />
+              <span className="mizu-stop-icon" aria-hidden="true" />
               Stop Session
             </>
           ) : (
             <>
               <svg
-                className="saara-mic-icon"
+                className="mizu-mic-icon"
                 viewBox="0 0 24 24"
                 fill="none"
                 aria-hidden="true"
@@ -1548,14 +1548,14 @@ export default function CompanionDashboard() {
         </button>
 
         {error && (
-          <p className="saara-error" role="alert">
+          <p className="mizu-error" role="alert">
             {error}
           </p>
         )}
 
       </section>
 
-      <footer className="saara-footer">
+      <footer className="mizu-footer">
         <span />
         POWERED BY ETERNIA
         <span />

@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     )
 
     # Application
-    app_name: str = "Saara AI"
+    app_name: str = "Mizu AI"
     app_version: str = "0.1.0"
     environment: str = "development"
 

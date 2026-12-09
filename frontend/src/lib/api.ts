@@ -99,7 +99,7 @@ export async function apiRequest<T>(
       throw error;
     }
 
-    throw new ApiError(503, "Unable to connect to the Saara server.");
+    throw new ApiError(503, "Unable to connect to the Mizu server.");
   }
 
   if (!response.ok) {
@@ -463,7 +463,7 @@ export async function connectVoiceLive(
         reject(
           new ApiError(
             408,
-            "Saara voice connection authentication timed out.",
+            "Mizu voice connection authentication timed out.",
           ),
         );
       }
@@ -515,7 +515,7 @@ export async function connectVoiceLive(
       } catch {
         callbacks.onMessage({
           type: "error",
-          detail: "Saara returned an invalid WebSocket message.",
+          detail: "Mizu returned an invalid WebSocket message.",
         });
 
         return;
@@ -529,7 +529,7 @@ export async function connectVoiceLive(
         resolve({
           sendAudio: async (
             audio: Blob,
-            filename = "saara_recording.webm",
+            filename = "mizu_recording.webm",
             pageContext?: EterniaPageContext | null,
           ) => {
             if (sendInProgress) {
@@ -542,7 +542,7 @@ export async function connectVoiceLive(
             if (socket.readyState !== WebSocket.OPEN) {
               throw new ApiError(
                 503,
-                "Saara voice connection is unavailable.",
+                "Mizu voice connection is unavailable.",
               );
             }
 
@@ -570,7 +570,7 @@ export async function connectVoiceLive(
                     rejectPendingStart(
                       new ApiError(
                         408,
-                        "Saara did not acknowledge the audio recording. Please try again.",
+                        "Mizu did not acknowledge the audio recording. Please try again.",
                       ),
                     );
                   }, 7000);
@@ -593,7 +593,7 @@ export async function connectVoiceLive(
                 audioStarted.then(() => performance.now()),
               ]);
               console.info(
-                `Saara voice client upload_ack_ms=${(
+                `Mizu voice client upload_ack_ms=${(
                   audioAckAt - audioUploadStartedAt
                 ).toFixed(2)}`,
               );
@@ -601,7 +601,7 @@ export async function connectVoiceLive(
               if (socket.readyState !== WebSocket.OPEN) {
                 throw new ApiError(
                   503,
-                  "Saara voice connection closed while sending audio.",
+                  "Mizu voice connection closed while sending audio.",
                 );
               }
 
@@ -615,7 +615,7 @@ export async function connectVoiceLive(
               if (socket.readyState !== WebSocket.OPEN) {
                 throw new ApiError(
                   503,
-                  "Saara voice connection closed while sending audio.",
+                  "Mizu voice connection closed while sending audio.",
                 );
               }
 
@@ -627,7 +627,7 @@ export async function connectVoiceLive(
                 }),
               );
               console.info(
-                `Saara voice client upload_send_ms=${(
+                `Mizu voice client upload_send_ms=${(
                   performance.now() - audioUploadStartedAt
                 ).toFixed(2)} audio_bytes=${audioBuffer.byteLength}`,
               );
@@ -719,7 +719,7 @@ export async function connectVoiceLive(
         reject(
           new ApiError(
             503,
-            "Unable to establish Saara's voice connection.",
+            "Unable to establish Mizu's voice connection.",
           ),
         );
       }
@@ -727,7 +727,7 @@ export async function connectVoiceLive(
       rejectPendingStart(
         new ApiError(
           503,
-          "Saara voice connection encountered a network error.",
+          "Mizu voice connection encountered a network error.",
         ),
       );
     };
@@ -738,7 +738,7 @@ export async function connectVoiceLive(
       rejectPendingStart(
         new ApiError(
           503,
-          "Saara voice connection closed before the audio upload completed.",
+          "Mizu voice connection closed before the audio upload completed.",
         ),
       );
 
@@ -748,7 +748,7 @@ export async function connectVoiceLive(
         reject(
           new ApiError(
             503,
-            "Saara voice connection closed before authentication.",
+            "Mizu voice connection closed before authentication.",
           ),
         );
       }

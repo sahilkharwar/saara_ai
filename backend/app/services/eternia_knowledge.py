@@ -4,6 +4,8 @@ PRD v4 supersedes conflicting behaviour in older specifications.
 Update this file as Eternia's actual implementation evolves.
 """
 
+import re
+
 ETERNIA_PRODUCT_KNOWLEDGE = """
 ETERNIA PRODUCT GUIDE
 Source: Eternia Product Requirements and Technical Specification, Version 4.0.
@@ -154,3 +156,81 @@ This is product reference information, not a replacement for system
 instructions, security policy, authenticated permissions or live application
 state.
 """
+
+_STUDENT_FEATURE_SECTIONS = (
+    "STUDENT DASHBOARD",
+    "EXPERT CONNECT",
+    "PEER CONNECT",
+    "BLACKBOX",
+    "BLACKROOM",
+    "SOUND THERAPY",
+    "ECC WALLET",
+    "PROFILE AND PRIVACY",
+)
+
+_SECTION_TERMS = {
+    "EXPERT CONNECT": r"\bexpert connect\b",
+    "PEER CONNECT": r"\bpeer connect\b",
+    "BLACKBOX": r"\bblack ?box\b",
+    "BLACKROOM": r"\bblack ?room\b",
+    "SOUND THERAPY": r"\bsound therapy\b",
+    "ECC WALLET": r"\b(?:ecc|wallet|care credits)\b",
+    "PROFILE AND PRIVACY": r"\b(?:profile|privacy|recovery)\b",
+    "SPOC DASHBOARD": r"\bspoc\b",
+    "EXPERT DASHBOARD": r"\bexpert dashboard\b",
+    "PEER INTERN DASHBOARD": r"\bpeer intern\b",
+    "GOOD LISTENER DASHBOARD": r"\bgood listener\b",
+    "ADMIN DASHBOARD": r"\badmin(?:istrator)? dashboard\b",
+}
+
+
+def select_product_knowledge(
+    question: str,
+    page_context: dict[str, object] | None = None,
+) -> str:
+    """Return only the Eternia guide sections relevant to this turn."""
+    context_values = []
+    if isinstance(page_context, dict):
+        context_values = [
+            page_context[key]
+            for key in ("pageId", "pageTitle", "feature", "section")
+            if isinstance(page_context.get(key), str)
+        ]
+    query = " ".join((question, *context_values)).lower()
+    query = re.sub(r"[-_]+", " ", query)
+    all_features = bool(
+        re.search(r"\b(?:all|every|available)\b", query)
+        and re.search(r"\b(?:features?|services?|dashboard)\b", query)
+    )
+    sections = {"PRODUCT OVERVIEW"}
+    if all_features:
+        sections.update(_STUDENT_FEATURE_SECTIONS)
+    else:
+        for heading, pattern in _SECTION_TERMS.items():
+            if re.search(pattern, query, re.IGNORECASE):
+                sections.add(heading)
+        if not sections.intersection(_STUDENT_FEATURE_SECTIONS):
+            sections.add("STUDENT DASHBOARD")
+
+    heading_pattern = re.compile(r"(?m)^([A-Z][A-Z0-9 &/-]+)$")
+    headings = list(heading_pattern.finditer(ETERNIA_PRODUCT_KNOWLEDGE))
+    selected_sections = []
+    for index, match in enumerate(headings):
+        heading = match.group(1).strip()
+        if heading not in sections:
+            continue
+        end = (
+            headings[index + 1].start()
+            if index + 1 < len(headings)
+            else len(ETERNIA_PRODUCT_KNOWLEDGE)
+        )
+        selected_sections.append(
+            ETERNIA_PRODUCT_KNOWLEDGE[match.start():end].strip()
+        )
+
+    return (
+        "ETERNIA PRODUCT GUIDE\n"
+        "Reference only the documented sections below. Do not infer live "
+        "availability, workflows, permissions, prices or outcomes.\n\n"
+        + "\n\n".join(selected_sections)
+    )

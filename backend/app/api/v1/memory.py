@@ -11,7 +11,7 @@ from app.repositories.memory_repository import memory_repository
 from app.services.memory_service import memory_service
 from app.services.voice_context_cache import voice_context_cache
 
-router = APIRouter(prefix="/memory", tags=["Saara Memory"])
+router = APIRouter(prefix="/memory", tags=["Mizu Memory"])
 
 CONSENT_COLLECTION = "consent_records"
 MEMORY_PURPOSE = "long_term_memory"

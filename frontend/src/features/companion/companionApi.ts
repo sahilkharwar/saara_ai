@@ -51,7 +51,7 @@ export async function setMemoryConsent(
 }
 
 export async function createConversation(
-  title = "Conversation with Saara",
+  title = "Conversation with Mizu",
 ): Promise<Conversation> {
   return apiRequest<Conversation>("/conversations", {
     method: "POST",

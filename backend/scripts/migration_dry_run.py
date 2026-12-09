@@ -169,7 +169,7 @@ async def main(apply=False):
         ):
             raise RuntimeError("Supabase credentials are missing.")
 
-        print("\n=== SAARA DATA MIGRATION ===")
+        print("\n=== MIZU DATA MIGRATION ===")
         print("Mode:", "APPLY" if apply else "DRY RUN")
 
         # Connect to MongoDB.

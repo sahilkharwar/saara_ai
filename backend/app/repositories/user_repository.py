@@ -11,7 +11,7 @@ from app.db.repositories import DocumentRepository
 
 
 class UserRepository:
-    """Database-independent repository for Saara users."""
+    """Database-independent repository for Mizu users."""
 
     COLLECTION_NAME = "users"
 

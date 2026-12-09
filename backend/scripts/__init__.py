@@ -1,1 +1,1 @@
-"""Operational scripts for the Saara backend."""
+"""Operational scripts for the Mizu backend."""

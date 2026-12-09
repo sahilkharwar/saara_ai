@@ -401,7 +401,7 @@ def test_live_websocket_passes_authenticated_user_id_to_voice_processing(
 
         yield {
             "type": "metadata",
-            "transcript": "Hello Saara",
+            "transcript": "Hello Mizu",
             "mode": "general",
             "vocal_cue": {
                 "cue": "elevated_variation",

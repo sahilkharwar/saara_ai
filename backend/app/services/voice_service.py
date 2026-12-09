@@ -28,6 +28,7 @@ from app.services.memory_service import memory_service
 from app.services.safety_service import get_safety_response
 from app.services.speech_to_text import transcribe_audio
 from app.services.text_to_speech import (
+    HINGLISH_INDICATORS,
     detect_explicit_language,
     detect_language,
     generate_speech,
@@ -36,6 +37,26 @@ from app.services.voice_context_cache import voice_context_cache
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
+_HINGLISH_SWITCH_INDICATORS = {
+    "aap",
+    "aapko",
+    "aaj",
+    "abhi",
+    "chahiye",
+    "kaise",
+    "kya",
+    "mujhe",
+    "mera",
+    "meri",
+    "namaskar",
+    "namaste",
+    "nahi",
+    "nahin",
+    "pasand",
+    "raha",
+    "rahi",
+    "tumhe",
+}
 
 
 async def _measure_voice_stage(
@@ -47,7 +68,7 @@ async def _measure_voice_stage(
         return await operation
     finally:
         logger.info(
-            "Saara voice stage completed: stage=%s duration_ms=%.2f",
+            "Mizu voice stage completed: stage=%s duration_ms=%.2f",
             stage,
             (time.perf_counter() - started) * 1000,
         )
@@ -57,48 +78,67 @@ def resolve_response_language(
     transcript: str,
     conversation_history: list[dict[str, str]] | None = None,
 ) -> str:
-    """Keep the conversation language until the user explicitly changes it."""
+    """Follow clear user language changes while ignoring brief acknowledgements."""
     explicit_language = detect_explicit_language(transcript)
     if explicit_language:
         return explicit_language
 
     history = conversation_history or []
-    for message in reversed(history):
-        if message.get("role") != "user":
-            continue
+    prior_language = None
+    prior_user_messages = [
+        message for message in history if message.get("role") == "user"
+    ]
+    if (
+        prior_user_messages
+        and prior_user_messages[-1].get("content") == transcript
+    ):
+        prior_user_messages.pop()
 
+    for message in prior_user_messages:
         content = message.get("content")
-        if isinstance(content, str):
-            explicit_language = detect_explicit_language(content)
-            if explicit_language:
-                return explicit_language
-
-    for message in history:
-        if message.get("role") != "user":
+        if not isinstance(content, str):
             continue
-        content = message.get("content")
-        if (
-            isinstance(content, str)
-            and _is_substantive_language_sample(content)
-        ):
-            return detect_language(content)
+        explicit_language = detect_explicit_language(content)
+        if explicit_language:
+            prior_language = explicit_language
+        else:
+            detected_language = detect_language(content)
+            if _has_clear_language_signal(content, detected_language):
+                prior_language = detected_language
 
-    for message in reversed(history):
-        if message.get("role") != "assistant":
-            continue
-        content = message.get("content")
-        if (
-            isinstance(content, str)
-            and _is_substantive_language_sample(content)
-        ):
-            return detect_language(content)
+    if prior_language is None:
+        return detect_language(transcript)
 
-    return detect_language(transcript)
+    detected_language = detect_language(transcript)
+    if (
+        detected_language != prior_language
+        and _has_clear_language_signal(transcript, detected_language)
+    ):
+        return detected_language
+    return prior_language
 
 
-def _is_substantive_language_sample(text: str) -> bool:
-    words = re.findall(r"[A-Za-z]+|[\u0900-\u097F]+", text)
-    return len(words) >= 2 and sum(map(len, words)) >= 4
+def _has_clear_language_signal(text: str, language: str) -> bool:
+    words = re.findall(r"[A-Za-z]+|[\u0900-\u097F]+", text.lower())
+    if language == "hi":
+        hindi_words = re.findall(r"[\u0900-\u097F]+", text)
+        return len(hindi_words) >= 2 or any(len(word) >= 4 for word in hindi_words)
+
+    if language == "hinglish":
+        roman_words = set(re.findall(r"[a-z]+", text.lower()))
+        indicator_count = len(roman_words.intersection(HINGLISH_INDICATORS))
+        letter_count = sum(len(word) for word in words)
+        return indicator_count >= 2 or (
+            len(roman_words.intersection(_HINGLISH_SWITCH_INDICATORS)) == 1
+            and len(words) >= 2
+            and letter_count >= 8
+        )
+
+    if language == "en":
+        letter_count = sum(len(word) for word in words)
+        return len(words) >= 5 and letter_count >= 16
+
+    return False
 
 
 async def get_voice_memory_context(user_id: str | None) -> str:
@@ -110,16 +150,16 @@ async def get_voice_memory_context(user_id: str | None) -> str:
         "memory",
     )
     if cache_hit:
-        logger.info("Saara voice context cache: context=memory result=hit")
+        logger.info("Mizu voice context cache: context=memory result=hit")
         return cached_context
-    logger.info("Saara voice context cache: context=memory result=miss")
+    logger.info("Mizu voice context cache: context=memory result=miss")
     try:
         context = await memory_service.build_consented_memory_context(
             user_id=user_id,
             limit=10,
         )
     except Exception:
-        logger.exception("Unable to retrieve Saara voice memory context.")
+        logger.exception("Unable to retrieve Mizu voice memory context.")
         return ""
     voice_context_cache.set(user_id, "memory", context)
     return context
@@ -135,9 +175,9 @@ async def get_voice_identity_context(user_id: str | None) -> str:
         "identity",
     )
     if cache_hit:
-        logger.info("Saara voice context cache: context=identity result=hit")
+        logger.info("Mizu voice context cache: context=identity result=hit")
         return cached_context
-    logger.info("Saara voice context cache: context=identity result=miss")
+    logger.info("Mizu voice context cache: context=identity result=miss")
 
     try:
         user = await user_repository.get_by_id(str(user_id))
@@ -158,7 +198,7 @@ async def get_voice_identity_context(user_id: str | None) -> str:
         return context
     except Exception:
         logger.exception(
-            "Unable to retrieve authenticated Saara identity context."
+            "Unable to retrieve authenticated Mizu identity context."
         )
         return ""
 
@@ -184,7 +224,7 @@ def schedule_memory_extraction(
             user_id=user_id,
             conversation_history=extraction_history,
         ),
-        name="saara-memory-extraction",
+        name="mizu-memory-extraction",
     )
     _memory_extraction_tasks.add(task)
     def _on_task_done(completed_task: asyncio.Task) -> None:
@@ -194,7 +234,7 @@ def schedule_memory_extraction(
         error = completed_task.exception()
         if error is not None:
             logger.error(
-                "Saara background memory extraction task failed.",
+                "Mizu background memory extraction task failed.",
                 exc_info=(type(error), error, error.__traceback__),
             )
     task.add_done_callback(_on_task_done)
@@ -305,7 +345,7 @@ async def generate_speech_with_retry(
             delay = TTS_RETRY_DELAYS_SECONDS[attempt]
             log_fields = _speech_text_log_fields(text)
             logger.warning(
-                "Transient Saara TTS failure; retrying. "
+                "Transient Mizu TTS failure; retrying. "
                 "segment=%s attempt=%d/%d delay_seconds=%d error_type=%s "
                 "characters=%d text_sha256=%s",
                 segment_number if segment_number is not None else "single",
@@ -410,7 +450,7 @@ def _combine_wav_audio_sync(audio_chunks: list[bytes]) -> bytes:
             ) from exc
     ffmpeg_path = get_ffmpeg_path()
     # Temporary files avoid command-line size limits on Windows.
-    with tempfile.TemporaryDirectory(prefix="saara_audio_") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="mizu_audio_") as temp_dir:
         temp_path = Path(temp_dir)
         input_paths = []
         for index, audio_data in enumerate(audio_chunks):
@@ -486,7 +526,7 @@ async def generate_response_audio(
             )
             chunk_elapsed = time.perf_counter() - chunk_started
             logger.info(
-                "Saara TTS chunk completed: chunk=%d/%d duration_ms=%.2f",
+                "Mizu TTS chunk completed: chunk=%d/%d duration_ms=%.2f",
                 index,
                 len(chunks),
                 chunk_elapsed * 1000,
@@ -499,7 +539,7 @@ async def generate_response_audio(
             audio_chunks.append(audio)
     finally:
         logger.info(
-            "Saara TTS generation finished: chunks=%d duration_ms=%.2f",
+            "Mizu TTS generation finished: chunks=%d duration_ms=%.2f",
             len(audio_chunks),
             (time.perf_counter() - tts_started) * 1000,
         )
@@ -512,7 +552,7 @@ async def generate_response_audio(
         )
     finally:
         logger.info(
-            "Saara WAV combination finished: chunks=%d duration_ms=%.2f",
+            "Mizu WAV combination finished: chunks=%d duration_ms=%.2f",
             len(audio_chunks),
             (time.perf_counter() - combine_started) * 1000,
         )
@@ -543,7 +583,7 @@ async def process_voice_turn(
     user_id: str | None = None,
 ) -> dict:
     """
-    Process one voice interaction with Saara.
+    Process one voice interaction with Mizu.
     Incoming speech is transcribed, processed and converted
     into a WAV response. Raw audio is not persisted here.
     Stage timings are logged without recording transcripts,
@@ -563,7 +603,7 @@ async def process_voice_turn(
             )
         finally:
             logger.info(
-                "Saara voice stage completed: stage=transcription duration_ms=%.2f",
+                "Mizu voice stage completed: stage=transcription duration_ms=%.2f",
                 (time.perf_counter() - stage_started) * 1000,
             )
         if not transcript or not transcript.strip():
@@ -573,7 +613,7 @@ async def process_voice_turn(
             conversation_history,
         )
         logger.info(
-            "Saara voice response language selected: language=%s",
+            "Mizu voice response language selected: language=%s",
             response_language,
         )
         vocal_delivery_cues = await get_vocal_delivery_cues(audio_data)
@@ -584,7 +624,7 @@ async def process_voice_turn(
             selected_mode = detect_conversation_mode(transcript)
         finally:
             logger.info(
-                "Saara voice stage completed: stage=mode_detection duration_ms=%.2f",
+                "Mizu voice stage completed: stage=mode_detection duration_ms=%.2f",
                 (time.perf_counter() - stage_started) * 1000,
             )
         # 3. Conversation history
@@ -599,7 +639,10 @@ async def process_voice_turn(
         stage_started = time.perf_counter()
         response_source = "unknown"
         try:
-            safety_reply = get_safety_response(selected_mode)
+            safety_reply = get_safety_response(
+                selected_mode,
+                response_language,
+            )
             if safety_reply is not None:
                 reply = safety_reply
                 response_source = "safety"
@@ -615,13 +658,13 @@ async def process_voice_turn(
                 response_source = "groq"
         finally:
             logger.info(
-                "Saara voice stage completed: stage=response_generation "
+                "Mizu voice stage completed: stage=response_generation "
                 "source=%s duration_ms=%.2f",
                 response_source,
                 (time.perf_counter() - stage_started) * 1000,
             )
         if not reply or not reply.strip():
-            raise RuntimeError("Saara generated an empty response.")
+            raise RuntimeError("Mizu generated an empty response.")
         # Extract only Groq-generated conversational turns; never safety replies.
         if response_source == "groq":
             schedule_memory_extraction(
@@ -638,7 +681,7 @@ async def process_voice_turn(
             )
         finally:
             logger.info(
-                "Saara voice stage completed: stage=audio_generation duration_ms=%.2f",
+                "Mizu voice stage completed: stage=audio_generation duration_ms=%.2f",
                 (time.perf_counter() - stage_started) * 1000,
             )
         return {
@@ -650,7 +693,7 @@ async def process_voice_turn(
         }
     finally:
         logger.info(
-            "Saara voice turn finished: total_duration_ms=%.2f",
+            "Mizu voice turn finished: total_duration_ms=%.2f",
             (time.perf_counter() - total_started) * 1000,
         )
 
@@ -666,7 +709,7 @@ def _extract_ready_speech(
     buffer: str,
 ) -> tuple[str | None, str]:
     """
-    Extract a complete sentence or early natural clause as soon as enough words arrive.
+    Extract a sentence, clause, or short word-bounded segment early.
     """
     for match in re.finditer(r"(?<=[.!?\u0964])\s+", buffer):
         ready_text = buffer[:match.start()].strip()
@@ -679,6 +722,12 @@ def _extract_ready_speech(
             if len(ready_text) >= 18 and len(ready_text.split()) >= 3:
                 remaining = buffer[match.end():]
                 return ready_text, remaining
+    if len(buffer) >= 28:
+        split_at = buffer.rfind(" ")
+        if split_at > 0:
+            ready_text = buffer[:split_at].strip()
+            if len(ready_text.split()) >= 5:
+                return ready_text, buffer[split_at + 1:]
     if len(buffer) > MAX_TTS_CHUNK_LENGTH:
         split_at = buffer.rfind(
             " ",
@@ -743,7 +792,7 @@ async def stream_voice_turn(
         )
         pre_llm_ready_ms = (time.perf_counter() - stage_started) * 1000
         logger.info(
-            "Saara voice stage completed: stage=pre_llm_ready duration_ms=%.2f",
+            "Mizu voice stage completed: stage=pre_llm_ready duration_ms=%.2f",
             pre_llm_ready_ms,
         )
         if not transcript or not transcript.strip():
@@ -753,7 +802,7 @@ async def stream_voice_turn(
             conversation_history,
         )
         logger.info(
-            "Saara voice response language selected: language=%s",
+            "Mizu voice response language selected: language=%s",
             response_language,
         )
 
@@ -770,7 +819,10 @@ async def stream_voice_turn(
         if vocal_cue is not None:
             metadata["vocal_cue"] = vocal_cue
         yield metadata
-        safety_reply = get_safety_response(selected_mode)
+        safety_reply = get_safety_response(
+            selected_mode,
+            response_language,
+        )
         response_parts: list[str] = []
         speech_buffer = ""
         sequence = 0
@@ -814,7 +866,7 @@ async def stream_voice_turn(
                     failed_tts_chunks += 1
                     log_fields = _speech_text_log_fields(chunk)
                     logger.exception(
-                        "Saara TTS segment failed after retry policy; "
+                        "Mizu TTS segment failed after retry policy; "
                         "preserving text response. segment=%d characters=%d "
                         "text_sha256=%s",
                         attempted_chunks,
@@ -837,11 +889,11 @@ async def stream_voice_turn(
                 if not first_audio_logged:
                     first_audio_logged = True
                     logger.info(
-                        "Saara time_to_first_tts_audio_ms=%.2f",
+                        "Mizu time_to_first_tts_audio_ms=%.2f",
                         (time.perf_counter() - total_started) * 1000,
                     )
                 logger.info(
-                    "Saara voice stage completed: "
+                    "Mizu voice stage completed: "
                     "stage=tts_chunk_synthesis segment=%d duration_ms=%.2f",
                     sequence,
                     chunk_ms,
@@ -873,7 +925,7 @@ async def stream_voice_turn(
             enqueue_started = time.perf_counter()
             await speech_queue.put((text, time.perf_counter()))
             logger.info(
-                "Saara TTS queue event: stage=enqueue_duration "
+                "Mizu TTS queue event: stage=enqueue_duration "
                 "duration_ms=%.2f queue_depth=%d",
                 (time.perf_counter() - enqueue_started) * 1000,
                 speech_queue.qsize(),
@@ -896,7 +948,7 @@ async def stream_voice_turn(
                     if not first_text_logged:
                         first_text_logged = True
                         logger.info(
-                            "Saara time_to_first_text_ms=%.2f",
+                            "Mizu time_to_first_text_ms=%.2f",
                             (time.perf_counter() - total_started) * 1000,
                         )
                     response_parts.append(token)
@@ -938,7 +990,7 @@ async def stream_voice_turn(
                 await speech_queue.put(None)
         producer_task = asyncio.create_task(
             produce_speech_segments(),
-            name="saara-groq-speech-producer",
+            name="mizu-groq-speech-producer",
         )
         while True:
             queued_segment = await speech_queue.get()
@@ -946,7 +998,7 @@ async def stream_voice_turn(
                 break
             segment_text, queued_at = queued_segment
             logger.info(
-                "Saara TTS queue event: stage=segment_wait "
+                "Mizu TTS queue event: stage=segment_wait "
                 "duration_ms=%.2f queue_depth=%d",
                 (time.perf_counter() - queued_at) * 1000,
                 speech_queue.qsize(),
@@ -959,7 +1011,7 @@ async def stream_voice_turn(
             raise producer_errors[0]
         reply = "".join(response_parts).strip()
         if not reply:
-            raise RuntimeError("Saara generated an empty response.")
+            raise RuntimeError("Mizu generated an empty response.")
         # The predefined safety-response path returns earlier and is not extracted.
         schedule_memory_extraction(
             user_id=user_id,
@@ -967,7 +1019,7 @@ async def stream_voice_turn(
             assistant_reply=reply,
         )
         logger.info(
-            "Saara progressive response completed: "
+            "Mizu progressive response completed: "
             "audio_chunks=%d failed_tts_chunks=%d audio_bytes=%d "
             "duration_ms=%.2f",
             sequence,
@@ -992,6 +1044,6 @@ async def stream_voice_turn(
             with contextlib.suppress(asyncio.CancelledError):
                 await producer_task
         logger.info(
-            "Saara progressive voice turn finished: duration_ms=%.2f",
+            "Mizu progressive voice turn finished: duration_ms=%.2f",
             (time.perf_counter() - total_started) * 1000,
         )

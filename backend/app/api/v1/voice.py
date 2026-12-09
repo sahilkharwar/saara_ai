@@ -67,10 +67,10 @@ async def ensure_daily_voice_available(user_id: str) -> int:
 
 @router.post(
     "/{conversation_id}",
-    summary="Send voice message to Saara",
+    summary="Send voice message to Mizu",
     responses={
         200: {
-            "description": "Generated Saara speech in WAV format."
+            "description": "Generated Mizu speech in WAV format."
         }
     },
 )
@@ -79,7 +79,7 @@ async def send_voice_message(
     audio: UploadFile = File(...),
     current_user: dict = Depends(get_current_user),
 ):
-    """Receive voice, process it through Saara and return spoken audio."""
+    """Receive voice, process it through Mizu and return spoken audio."""
 
     user_id = current_user.get("_id")
 
@@ -199,14 +199,14 @@ async def send_voice_message(
         headers = {
             "X-Conversation-Id": conversation_id,
             "X-Transcript": quote(result["transcript"]),
-            "X-Saara-Reply": quote(result["reply"]),
-            "X-Saara-Mode": result["mode"],
+            "X-Mizu-Reply": quote(result["reply"]),
+            "X-Mizu-Mode": result["mode"],
             "X-Remaining-Seconds": str(remaining_seconds),
-            "Content-Disposition": 'inline; filename="saara_response.wav"',
+            "Content-Disposition": 'inline; filename="mizu_response.wav"',
             "Cache-Control": "no-store",
             "Access-Control-Expose-Headers": (
                 "X-Conversation-Id, X-Transcript, "
-                "X-Saara-Reply, X-Saara-Mode, X-Remaining-Seconds"
+                "X-Mizu-Reply, X-Mizu-Mode, X-Remaining-Seconds"
             ),
         }
 
@@ -220,11 +220,11 @@ async def send_voice_message(
         raise
 
     except Exception:
-        logger.exception("Saara voice processing failed.")
+        logger.exception("Mizu voice processing failed.")
 
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Saara voice service is temporarily unavailable.",
+            detail="Mizu voice service is temporarily unavailable.",
         )
 
     finally:
@@ -238,7 +238,7 @@ async def send_voice_message(
 
 @router.post(
     "/{conversation_id}/stream",
-    summary="Stream Saara voice response progressively",
+    summary="Stream Mizu voice response progressively",
 )
 async def stream_voice_message(
     conversation_id: str,
@@ -286,7 +286,7 @@ async def stream_voice_message(
         )
 
     logger.info(
-        "Saara voice stage completed: stage=audio_upload_validation "
+        "Mizu voice stage completed: stage=audio_upload_validation "
         "transport=http_stream duration_ms=%.2f audio_bytes=%d",
         (time.perf_counter() - upload_validation_started) * 1000,
         len(audio_data),
@@ -428,13 +428,13 @@ async def stream_voice_message(
 
         except Exception:
             logger.exception(
-                "Saara progressive voice processing failed."
+                "Mizu progressive voice processing failed."
             )
 
             error_event = {
                 "type": "error",
                 "message": (
-                    "Saara could not complete the voice response."
+                    "Mizu could not complete the voice response."
                 ),
                 "transcript_saved": transcript_saved,
             }

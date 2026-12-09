@@ -59,13 +59,13 @@ def test_deduplication_without_approved_record_keeps_oldest():
         {
             "id": "newer",
             "user_id": "user-a",
-            "user_meaning": "Saara helps me plan.",
+            "user_meaning": "Mizu helps me plan.",
             "created_at": "2025-02-01T00:00:00Z",
         },
         {
             "id": "older",
             "user_id": "user-a",
-            "event_summary": "Saara helps me plan!",
+            "event_summary": "Mizu helps me plan!",
             "created_at": "2025-01-01T00:00:00Z",
         },
     ]

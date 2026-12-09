@@ -188,7 +188,7 @@ async def transcribe_audio(
         ) * 1000
 
         logger.info(
-            "Saara transcription completed: "
+            "Mizu transcription completed: "
             "model=%s duration_ms=%.2f audio_bytes=%d",
             WHISPER_MODEL,
             elapsed_ms,
@@ -199,7 +199,7 @@ async def transcribe_audio(
 
     except Exception:
         logger.exception(
-            "Saara transcription failed: model=%s",
+            "Mizu transcription failed: model=%s",
             WHISPER_MODEL,
         )
         raise

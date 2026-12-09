@@ -409,11 +409,11 @@ async def live_voice(websocket: WebSocket):
                         "returning a retry-later response."
                     )
                     error_detail = (
-                        "Saara is busy right now. Please try again shortly."
+                        "Mizu is busy right now. Please try again shortly."
                     )
                 else:
                     logger.exception("Live voice turn failed.")
-                    error_detail = "Saara could not process this voice turn."
+                    error_detail = "Mizu could not process this voice turn."
                 try:
                     await websocket.send_json({
                         "type": "error",
@@ -513,7 +513,7 @@ async def live_voice(websocket: WebSocket):
                 if processing_task is not None:
                     await websocket.send_json({
                         "type": "error",
-                        "detail": "Saara is still processing the previous turn.",
+                        "detail": "Mizu is still processing the previous turn.",
                     })
                     continue
 
@@ -613,7 +613,7 @@ async def live_voice(websocket: WebSocket):
                 if processing_task is not None:
                     await websocket.send_json({
                         "type": "error",
-                        "detail": "Saara is still processing the previous turn.",
+                        "detail": "Mizu is still processing the previous turn.",
                     })
                     continue
 
@@ -742,7 +742,7 @@ async def live_voice(websocket: WebSocket):
                     return
 
                 logger.info(
-                    "Saara voice stage completed: stage=audio_upload_validation "
+                    "Mizu voice stage completed: stage=audio_upload_validation "
                     "transport=websocket upload_duration_ms=%.2f "
                     "validation_duration_ms=%.2f audio_bytes=%d chunks=%d",
                     (

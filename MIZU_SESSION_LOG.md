@@ -1,6 +1,23 @@
-# Saara / VoiceSense AI — Session Change Log
+# Mizu / VoiceSense AI — Session Change Log
 
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-09
+
+## 2026-12-09 — Mizu scope, latency, language, and memory update
+
+- Renamed active product copy, prompts, UI/state identifiers, service logs, docs and tests to Mizu. Kept API routes/env variable names, existing `SAARA_*` parent-message protocol names, and the persisted `saara_onboarding_*` local-storage key.
+- Added a strict system-prompt scope: user personal/social life and routines, consented memory, mental wellbeing/coping, and Eternia features/progress only. Out-of-scope requests get an active-language redirect; diagnosis/prescribing are prohibited; recognized crisis/self-harm phrases still take the safe-support branch.
+- Applied the same sticky `en` / `hinglish` / `hi` language selection in text and voice; localized the deterministic crisis response and kept Hinglish Roman-script/feminine first-person phrasing.
+- Language selection now prioritizes the current turn, tracks the latest clear user-language signal, recognizes common Roman Hindi greetings, and ignores short acknowledgements when considering a switch. Added text-route, first-turn, and mid-chat switching tests.
+- Reduced prompt history to four messages of at most 420 characters each, memory context to 600 characters, and identity context to 80 characters. Eternia product context now includes only relevant sections. In a reproducible synthetic Peer Connect/Hinglish comparison, total prompt/context characters fell from 14,038 to 5,911 (57.9%); this is not a measured latency improvement.
+- Added a first-TTS word-boundary flush after five words / 28 characters. Existing first-token/text/audio, TTS queue/synthesis and total-turn timing logs remain, and prompt-size logging records counts only.
+- Automatic memory extraction no longer depends on a repeated save request. It remains consent-checked before model use and again before each persistence operation, limits candidates to durable relevant user facts, skips disallowed categories/noise, and deduplicates.
+
+### Verification
+
+- `python -m pytest tests -q`: **193 passed**, two dependency deprecation warnings.
+- `npm run build`: passed; Vite reports its existing `__dirname` configuration warning.
+- Scoped Ruff `E`/`F`/`I` checks on changed backend modules/tests: passed.
+- No live Groq/Cartesia before/after latency run was made; compare runtime `time_to_first_text_ms`, `time_to_first_tts_audio_ms`, and stage-duration logs under equivalent provider/network conditions.
 
 ## Completed and verified
 
@@ -13,7 +30,7 @@
 - Completed Task 2 acoustic delivery cues: PyAV/NumPy feature extraction, bounded analysis, careful text-mode prompt fusion, and sanitized optional WebSocket cue metadata. Acoustic cues remain tentative and do not diagnose or select safety mode.
 - Completed Task 3 voice-context caching: memory and identity context use a user-scoped, thread-safe 60-second TTL cache. Consent/profile/memory mutations invalidate relevant entries. Regression tests cover expiry, user isolation, cache reuse, and consent/profile invalidation.
 - Completed Task 4 memory hygiene: normalized Unicode/case/punctuation/whitespace in stored and in-batch duplicate checks; added `backend/scripts/deduplicate_memories.py` with read-only default reporting and an explicit `--apply` mode that archives rather than deletes duplicate rows.
-- Task 5 Saara-side widget integration: strict HTTP(S) origin validation and bounded/sanitized page context remain enforced. The dashboard now sends `SAARA_WIDGET_STATE` (compact, measured width/height) to the configured parent on load and toggle. Eternia must consume that event.
+- Task 5 Mizu-side widget integration: strict HTTP(S) origin validation and bounded/sanitized page context remain enforced. The dashboard now sends `SAARA_WIDGET_STATE` (compact, measured width/height) to the configured parent on load and toggle. Eternia must consume that event.
 - Task 6 hardening: added HTTP(S)-only CORS origin validation, production-only validation for JWT/Groq/database credentials and HTTPS origins, per-IP process-local rate limits (120 general, 10 auth, 20 voice per minute), and a 16 KiB WebSocket control-frame cap. Existing audio upload, WebSocket byte, and chunk-count limits remain active.
 - Earlier project changes recorded in the master log include the Groq/voice prompt updates, parallel pre-LLM work, progressive voice streaming, and text fallback resilience.
 
@@ -35,7 +52,7 @@
 
 - Run a live browser acceptance check for Hindi/Hinglish voice consistency and first-audio latency after restarting the backend.
 - Run a live browser acceptance check for quota exhaustion and the user-facing message.
-- Task 5 host SSO/token refresh and host-side resize handling remain pending. No Eternia repository or token issuer/audience/JWKS/message contract was supplied; the new `SAARA_WIDGET_STATE` event is implemented on Saara's side but not host-verified.
+- Task 5 host SSO/token refresh and host-side resize handling remain pending. No Eternia repository or token issuer/audience/JWKS/message contract was supplied; the new `SAARA_WIDGET_STATE` event is implemented on Mizu's side but not host-verified.
 - The process-local rate limiter is not shared across multiple workers or instances. A shared store or trusted gateway policy, trusted-proxy configuration, deployment/monitoring, and production security/load acceptance remain pending.
 - Live browser voice, quota-exhaustion, avatar/accessibility, and end-to-end latency acceptance remain unverified. The requested 2–3 second end-to-end target is not established by the available component timings.
 

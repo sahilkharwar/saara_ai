@@ -87,7 +87,7 @@ class VoiceUploadSizeLimitMiddleware:
 
         body = b"".join(body_parts)
         logger.info(
-            "Saara voice upload completed: transport=http "
+            "Mizu voice upload completed: transport=http "
             "duration_ms=%.2f request_bytes=%d",
             (time.perf_counter() - upload_started) * 1000,
             total_size,
@@ -148,7 +148,7 @@ async def lifespan(app: FastAPI):
         warmup_started = time.perf_counter()
         warmup_audio_decoder()
         logger.info(
-            "Saara audio decoder warmup completed: duration_ms=%.2f",
+            "Mizu audio decoder warmup completed: duration_ms=%.2f",
             (time.perf_counter() - warmup_started) * 1000,
         )
         yield

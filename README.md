@@ -1,25 +1,26 @@
-# Saara — Eternia Voice Integration
+# Mizu — Eternia Voice Integration
 
-Saara is Eternia's multilingual, voice-first AI companion. This repository contains its React/TypeScript experience, FastAPI service, live WebSocket voice pipeline, authentication, and MongoDB/Supabase persistence. The browser UI can run standalone during development or be embedded in the Eternia website.
+Mizu is Eternia's multilingual, voice-first AI companion. This repository contains its React/TypeScript experience, FastAPI service, live WebSocket voice pipeline, authentication, and MongoDB/Supabase persistence. The browser UI can run standalone during development or be embedded in the Eternia website.
 
-This README describes the implementation currently in this repository. In particular, Eternia's existing login token is **not automatically trusted** by Saara: host SSO/token exchange must be agreed and implemented before production integration. See [Authentication and host SSO](#authentication-and-host-sso).
+This README describes the implementation currently in this repository. In particular, Eternia's existing login token is **not automatically trusted** by Mizu: host SSO/token exchange must be agreed and implemented before production integration. See [Authentication and host SSO](#authentication-and-host-sso).
 
-## What Saara does
+## What Mizu does
 
 - Captures browser microphone audio and transcribes it with Groq Whisper (`whisper-large-v3-turbo`).
 - Streams a concise response from Groq using `qwen/qwen3.8-27b` by default, with `reasoning_effort="none"` for Qwen 3 models.
-- Locks English (`en`), Roman Hindi/Hinglish (`hinglish`), or Devanagari Hindi (`hi`) for the conversation. A language changes only on an explicit user request.
+- Locks English (`en`), natural Roman-script Hinglish (`hinglish`), or Devanagari Hindi (`hi`) across text and voice turns. A language changes only on an explicit request; Hindi/Hinglish first-person forms stay feminine.
+- Limits answers to the user's personal/social life and routines, mental wellbeing and coping, or Eternia features and progress. Other requests receive a brief active-language redirect; the assistant does not diagnose or prescribe, and crisis disclosures receive safe support.
 - Synthesizes speech with the configured Cartesia model and language-specific voice IDs. The optional Edge TTS fallback is disabled unless explicitly enabled.
 - Sends transcript, independently playable MP3 speech chunks, response metadata, quota state, and errors over a live WebSocket.
 - Persists conversations, messages, account data, memory consent, approved memories, and daily voice usage through the repository/database adapter.
-- Schedules consent-checked memory extraction in the background. After the user enables memory, new extracted details are saved as approved memories without delaying the voice response. The minimal voice UI has no memory settings button.
+- Schedules consent-checked, selective memory extraction in the background. After the user enables memory, useful durable preferences, personal details, relationships and meaningful events can be saved automatically without repeated save commands or delaying the voice response. The minimal voice UI has no memory settings button.
 - Enforces a four-hour daily voice quota per user and protects browser API/WebSocket access with explicit origin allowlists and short-lived, single-use tickets.
 - Supports Eternia iframe page context and compact/expanded widget-state messaging.
 
 ## Architecture and request flow
 
 ```text
-Eternia page / Saara React UI
+Eternia page / Mizu React UI
   ├─ existing authenticated Bearer JWT -> POST /api/v1/voice/session-ticket
   ├─ single-use ticket -> WSS /api/v1/voice/live
   ├─ MediaRecorder audio -> Whisper transcription -> Qwen streamed text
@@ -27,7 +28,7 @@ Eternia page / Saara React UI
   └─ persisted conversation, quota session, and consented background memory
 ```
 
-The application reuses asynchronous Groq and Cartesia clients and starts speech synthesis while response text is still streaming. Voice response text is capped at 112 completion tokens; history and memory context are bounded in code to reduce input-token use. A Groq `429` is logged and surfaced without an automatic retry; only selected transient connection/timeout/5xx failures receive a bounded retry. Daily quota and conversation state are stored in the selected database provider.
+The application reuses asynchronous Groq and Cartesia clients and starts speech synthesis while response text is still streaming. Voice response text is capped at 112 completion tokens; a short clause or a word-bounded segment (at least five words / 28 characters) can flush into TTS before generation finishes. History and memory context are bounded in code to reduce input-token use, and request-size plus stage timings are logged without logging prompt contents. A Groq `429` is logged and surfaced without an automatic retry; only selected transient connection/timeout/5xx failures receive a bounded retry. Daily quota and conversation state are stored in the selected database provider.
 
 The repository supports MongoDB and Supabase. Supabase deployments must apply the SQL migrations in `backend/migrations/` in order, including the voice-ticket and daily-usage migrations. The current implementation does not provide a host-specific Eternia SSO adapter or distributed rate limiter.
 
@@ -35,20 +36,20 @@ The repository supports MongoDB and Supabase. Supabase deployments must apply th
 
 ### 1. Decide and implement identity integration
 
-All protected routes use Saara's `Authorization: Bearer <JWT>` authentication and verify the active user in the database. The repository currently issues its own JWT via `POST /api/v1/auth/login` or `POST /api/v1/auth/register`; it does not validate Eternia's token issuer, audience, or signing keys.
+All protected routes use Mizu's `Authorization: Bearer <JWT>` authentication and verify the active user in the database. The repository currently issues its own JWT via `POST /api/v1/auth/login` or `POST /api/v1/auth/register`; it does not validate Eternia's token issuer, audience, or signing keys.
 
-For production, Eternia and Saara owners must choose one of these server-side approaches:
+For production, Eternia and Mizu owners must choose one of these server-side approaches:
 
-1. **Token exchange (recommended):** Eternia's trusted backend exchanges the authenticated host session for a short-lived Saara access token mapped to the same user.
-2. **Shared identity provider:** Add and test explicit issuer, audience, signature/key-rotation, expiry, and user-mapping validation in Saara before accepting host-issued tokens.
+1. **Token exchange (recommended):** Eternia's trusted backend exchanges the authenticated host session for a short-lived Mizu access token mapped to the same user.
+2. **Shared identity provider:** Add and test explicit issuer, audience, signature/key-rotation, expiry, and user-mapping validation in Mizu before accepting host-issued tokens.
 
-Do not pass a Supabase service-role key, Groq/Cartesia key, or a token that Saara has not been configured to validate into browser code. Do not let the browser supply an arbitrary user ID; the ticket is bound to the authenticated user and an owned conversation.
+Do not pass a Supabase service-role key, Groq/Cartesia key, or a token that Mizu has not been configured to validate into browser code. Do not let the browser supply an arbitrary user ID; the ticket is bound to the authenticated user and an owned conversation.
 
 ### 2. Create or select an owned conversation
 
 Use the authenticated API:
 
-- `POST /api/v1/conversations` with `{"title":"Saara voice chat"}` to create one.
+- `POST /api/v1/conversations` with `{"title":"Mizu voice chat"}` to create one.
 - `GET /api/v1/conversations` to list the user's conversations.
 - `GET /api/v1/voice/daily-usage` to read `is_limit_reached` and `remaining_seconds`.
 
@@ -72,7 +73,7 @@ const ticketResponse = await fetch(
 );
 
 if (ticketResponse.status === 401) {
-  throw new Error("Re-authenticate with Saara.");
+  throw new Error("Re-authenticate with Mizu.");
 }
 if (ticketResponse.status === 403) {
   // The user's daily voice quota may be exhausted.
@@ -126,12 +127,12 @@ socket.send(JSON.stringify({
   page_context: pageContext ?? null,
 }));
 
-await waitForSaaraEvent(socket, "audio_started");
+await waitForMizuEvent(socket, "audio_started");
 socket.send(await recording.arrayBuffer());
 socket.send(JSON.stringify({ type: "end_audio" }));
 ```
 
-`waitForSaaraEvent` represents a client helper that resolves on the named JSON event and rejects on timeout or an `error` event. Register it before sending `start_audio` so a fast acknowledgement cannot be missed. Do not send a new turn until the previous `turn_complete`.
+`waitForMizuEvent` represents a client helper that resolves on the named JSON event and rejects on timeout or an `error` event. Register it before sending `start_audio` so a fast acknowledgement cannot be missed. Do not send a new turn until the previous `turn_complete`.
 
 ### 6. Handle server events and binary audio
 
@@ -159,7 +160,7 @@ The backend accepts an `interrupt` control event and cancels active generation/s
 
 ### 8. Pass trusted Eternia page context and embed the UI
 
-When embedding the existing UI, configure `VITE_ETERNIA_ORIGIN` to the exact host origin. Saara sends `SAARA_READY` to that origin. The host can then send:
+When embedding the existing UI, configure `VITE_ETERNIA_ORIGIN` to the exact host origin. Mizu sends `SAARA_READY` to that origin. The host can then send:
 
 ```js
 iframe.contentWindow.postMessage(
@@ -177,9 +178,9 @@ iframe.contentWindow.postMessage(
 );
 ```
 
-Supported fields are `pageId`, `pageTitle`, `feature`, `section`, and `availableActions`. Keep values brief and non-sensitive; Saara bounds/sanitizes them and uses them only when relevant to the user's question. Send `{"type":"ETERNIA_PAGE_CONTEXT_CLEAR"}` to clear context. On each audio turn the context is included in `start_audio.page_context`.
+Supported fields are `pageId`, `pageTitle`, `feature`, `section`, and `availableActions`. Keep values brief and non-sensitive; Mizu bounds/sanitizes them and uses them only when relevant to the user's question. Send `{"type":"ETERNIA_PAGE_CONTEXT_CLEAR"}` to clear context. On each audio turn the context is included in `start_audio.page_context`.
 
-Saara also posts `SAARA_WIDGET_STATE` with `{compact,width,height}`. The host must validate both `event.origin` and `event.source === iframe.contentWindow` before using any message. Configure the iframe's `allow="microphone"` and the host's CSP/frame policy for the exact Saara/Eternia origins; serve both sites over HTTPS in production.
+Mizu also posts `SAARA_WIDGET_STATE` with `{compact,width,height}`. The host must validate both `event.origin` and `event.source === iframe.contentWindow` before using any message. Configure the iframe's `allow="microphone"` and the host's CSP/frame policy for the exact Mizu/Eternia origins; serve both sites over HTTPS in production.
 
 ## Environment and configuration reference
 
@@ -196,7 +197,7 @@ Never commit either `.env` file. Backend configuration is defined in `backend/ap
 
 | Variable | Required | Default / purpose |
 | --- | --- | --- |
-| `APP_NAME` | No | `Saara AI`; FastAPI service title. |
+| `APP_NAME` | No | `Mizu AI`; FastAPI service title. |
 | `APP_VERSION` | No | `0.1.0`. |
 | `ENVIRONMENT` | No | `development`; use `production` for production validation. |
 | `DATABASE_PROVIDER` | No | `mongodb`; set `supabase` to use Supabase. |
@@ -224,7 +225,7 @@ Never commit either `.env` file. Backend configuration is defined in `backend/ap
 | `RATE_LIMIT_AUTH_PER_MINUTE` | No | `10`, process-local. |
 | `RATE_LIMIT_VOICE_PER_MINUTE` | No | `20`, process-local. |
 | `CORS_ORIGINS` | Yes for deployment | JSON array of exact HTTP(S) origins; wildcards/paths are rejected. Also used for browser WebSocket Origin validation. |
-| `FFMPEG_PATH` | Optional | Executable path when WAV conversion requires FFmpeg; otherwise Saara searches `PATH`. |
+| `FFMPEG_PATH` | Optional | Executable path when WAV conversion requires FFmpeg; otherwise Mizu searches `PATH`. |
 
 Voice ticket TTL (60 seconds), live audio frame count (2,000), JSON control frame size (16 KiB), WebSocket timeouts, daily quota (4 hours per user/UTC day), Groq voice token cap (112), and extraction caps are code settings, not environment variables.
 

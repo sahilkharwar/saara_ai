@@ -101,6 +101,7 @@ def _get_ffmpeg_path() -> str:
 HINGLISH_INDICATORS = {
     "aap", "aapka", "aapki", "aapko", "abhi", "acha", "achha",
     "aaj", "arre", "bahut", "batao", "bilkul", "bohot", "chahiye",
+    "haan", "han", "ji", "namaskar", "namaste",
     "hai", "hain", "ho", "hona", "hoon", "hun", "kaisa", "kaisi",
     "kaise", "kar", "karna", "karo", "karu", "kya", "kyun", "main",
     "matlab", "mera", "mere", "meri", "mujhe", "nahi", "nahin",
@@ -113,7 +114,8 @@ HINGLISH_INDICATORS = {
 _EXPLICIT_LANGUAGE_REQUESTS = {
     "en": re.compile(
         r"\b(?:speak|reply|answer|respond|talk|continue|keep|use|write)"
-        r"(?:\s+me)?\s+(?:only\s+)?(?:in\s+)?english\b"
+        r"(?:\s+me)?\s+(?:(?:speaking|talking)\s+)?"
+        r"(?:only\s+)?(?:in\s+)?english\b"
         r"|\benglish\s+(?:only|please)\b"
         r"|\b(?:switch|change)(?:\s+the\s+language)?\s+to\s+english\b"
         r"|(?:अंग्रेज़ी|अंग्रेजी)\s+में\s+(?:बोलो|बात|जवाब|उत्तर|लिखो)",
@@ -121,7 +123,8 @@ _EXPLICIT_LANGUAGE_REQUESTS = {
     ),
     "hi": re.compile(
         r"\b(?:speak|reply|answer|respond|talk|continue|keep|use|write)"
-        r"(?:\s+me)?\s+(?:only\s+)?(?:in\s+)?hindi\b"
+        r"(?:\s+me)?\s+(?:(?:speaking|talking)\s+)?"
+        r"(?:only\s+)?(?:in\s+)?hindi\b"
         r"|\bhindi\s+only\b"
         r"|\bhindi\s+please\b"
         r"|\b(?:switch|change)(?:\s+the\s+language)?\s+to\s+hindi\b"
@@ -132,7 +135,8 @@ _EXPLICIT_LANGUAGE_REQUESTS = {
     ),
     "hinglish": re.compile(
         r"\b(?:speak|reply|answer|respond|talk|continue|keep|use|write)"
-        r"(?:\s+me)?\s+(?:only\s+)?(?:in\s+)?hinglish\b"
+        r"(?:\s+me)?\s+(?:(?:speaking|talking)\s+)?"
+        r"(?:only\s+)?(?:in\s+)?hinglish\b"
         r"|\bhinglish\s+please\b"
         r"|\b(?:switch|change)(?:\s+the\s+language)?\s+to\s+hinglish\b"
         r"|\bhinglish\s+mein\s+(?:bolo|baat\s+karo|jawab\s+do|likho)\b"
@@ -243,7 +247,7 @@ def validate_wav(audio_data: bytes) -> bytes:
 def _run_ffmpeg(audio_data: bytes) -> bytes:
     ffmpeg = _get_ffmpeg_path()
     audio_filter = f"volume={AUDIO_VOLUME},alimiter=limit={AUDIO_PEAK_LIMIT}"
-    with tempfile.TemporaryDirectory(prefix="saara_tts_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="mizu_tts_") as tmp_dir:
         out_wav = Path(tmp_dir) / "out.wav"
         command = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-y",

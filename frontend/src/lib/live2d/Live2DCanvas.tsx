@@ -135,7 +135,7 @@ export default function Live2DCanvas({
       render();
     } catch (error) {
       console.error(
-        "[Saara Live2D] Initialization failed:",
+        "[Mizu Live2D] Initialization failed:",
         error,
       );
     }
@@ -152,7 +152,7 @@ export default function Live2DCanvas({
           subdelegate.release();
         } catch (error) {
           console.error(
-            "[Saara Live2D] Cleanup failed:",
+            "[Mizu Live2D] Cleanup failed:",
             error,
           );
         }
@@ -164,7 +164,7 @@ export default function Live2DCanvas({
     <canvas
       ref={canvasRef}
       className={className}
-      aria-label="Saara Live2D character"
+      aria-label="Mizu Live2D character"
       style={{
         display: "block",
         width: "100%",

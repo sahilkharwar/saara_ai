@@ -353,7 +353,7 @@ export class LAppModel extends CubismUserModel {
       setupLipSyncIds();
     };
 
-    // Lip sync and look tracking are controlled externally by Saara.
+    // Lip sync and look tracking are controlled externally by Mizu.
     const setupLipSyncIds = (): void => {
       const lipSyncIdCount = this._modelSetting.getLipSyncParameterCount();
       this._lipSyncIds.length = lipSyncIdCount;
@@ -492,7 +492,7 @@ export class LAppModel extends CubismUserModel {
   /**
    * Update the model without automatic idle, breathing, blinking,
    * physics, look tracking, or built-in WAV lip sync.
-   * Saara supplies the mouth value from its audio analyser.
+   * Mizu supplies the mouth value from its audio analyser.
    */
   public update(): void {
     if (this._state !== LoadStep.CompleteSetup || !this._model) {

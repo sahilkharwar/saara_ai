@@ -14,7 +14,7 @@ from app.db.repositories import DocumentRepository
 logger = logging.getLogger(__name__)
 
 DAILY_VOICE_LIMIT_DETAIL = (
-    "Your 4-hour daily chat limit with Saara has ended. "
+    "Your 4-hour daily chat limit with Mizu has ended. "
     "Come back tomorrow to continue."
 )
 
@@ -228,7 +228,7 @@ class ConversationRepository:
                 user_id=user_id,
                 session_id=session_id,
             ),
-            name=f"saara-voice-usage-{session_id}",
+            name=f"mizu-voice-usage-{session_id}",
         )
         heartbeat_task.add_done_callback(
             self._log_usage_heartbeat_failure

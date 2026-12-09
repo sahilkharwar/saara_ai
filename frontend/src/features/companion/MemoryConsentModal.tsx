@@ -24,7 +24,7 @@ export default function MemoryConsentModal({
       const updatedConsent = await setMemoryConsent(granted);
       onSaved(updatedConsent);
     } catch (saveError) {
-      console.error("Unable to update Saara memory consent:", saveError);
+      console.error("Unable to update Mizu memory consent:", saveError);
       setError(
         "Your choice could not be saved. Please check your connection and try again.",
       );
@@ -34,9 +34,9 @@ export default function MemoryConsentModal({
   }
 
   return (
-    <div className="saara-onboarding-backdrop">
+    <div className="mizu-onboarding-backdrop">
       <section
-        className="saara-onboarding-modal saara-memory-modal"
+        className="mizu-onboarding-modal mizu-memory-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="memory-consent-title"
@@ -44,7 +44,7 @@ export default function MemoryConsentModal({
         aria-busy={isSaving}
       >
         <p className="onboarding-eyebrow">
-          SAARA · PRIVACY SETTINGS
+          MIZU · PRIVACY SETTINGS
         </p>
 
         <div className="onboarding-icon" aria-hidden="true">
@@ -52,14 +52,14 @@ export default function MemoryConsentModal({
         </div>
 
         <h2 id="memory-consent-title">
-          Would you like Saara to remember useful details?
+          Would you like Mizu to remember useful details?
         </h2>
 
         <p
           id="memory-consent-description"
           className="onboarding-description"
         >
-          With your consent, Saara can automatically save useful, lasting
+          With your consent, Mizu can automatically save useful, lasting
           details from conversations to personalize future interactions.
           This is optional and separate from your account identity.
         </p>
@@ -70,7 +70,7 @@ export default function MemoryConsentModal({
             <strong>Optional and private</strong>
             <p>
               Your choice is saved to your account and used only to personalize
-              future conversations with Saara.
+              future conversations with Mizu.
             </p>
           </div>
         </div>

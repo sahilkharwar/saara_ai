@@ -7,7 +7,7 @@ from app.services.voice_context_cache import voice_context_cache
 
 
 class MemoryService:
-    """Consent-aware persistent memory operations for Saara."""
+    """Consent-aware persistent memory operations for Mizu."""
 
     MAX_MEMORY_LENGTH = 1000
 

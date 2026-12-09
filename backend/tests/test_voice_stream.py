@@ -15,12 +15,21 @@ def test_extract_ready_speech_emits_a_short_natural_clause():
     assert remainder == "and I think so."
 
 
+def test_extract_ready_speech_flushes_at_early_word_threshold():
+    ready_text, remainder = voice_service._extract_ready_speech(
+        "I have been feeling a little overwhelmed lately"
+    )
+
+    assert ready_text == "I have been feeling a little overwhelmed"
+    assert remainder == "lately"
+
+
 @pytest.fixture
 def mock_stream_dependencies(monkeypatch):
     captured = {}
 
     async def fake_transcribe_audio(**kwargs):
-        return "Hello Saara"
+        return "Hello Mizu"
 
     async def fake_get_vocal_delivery_cues(audio_data):
         return {
@@ -69,7 +78,7 @@ def mock_stream_dependencies(monkeypatch):
     monkeypatch.setattr(
         voice_service,
         "get_safety_response",
-        lambda mode: None,
+        lambda mode, response_language=None: None,
     )
     return captured
 
@@ -87,7 +96,7 @@ def test_response_language_respects_latest_explicit_preference():
             "Mujhe coffee chahiye.",
             history,
         )
-        == "en"
+        == "hinglish"
     )
     assert (
         voice_service.resolve_response_language(
@@ -114,7 +123,7 @@ def test_response_language_respects_latest_explicit_preference():
                 {"role": "assistant", "content": "Of course, I can help."},
             ],
             "Mujhe coffee chahiye.",
-            "en",
+            "hinglish",
         ),
         (
             [
@@ -163,7 +172,7 @@ def test_response_language_respects_latest_explicit_preference():
                 {"role": "assistant", "content": "Hello, I'm here."},
             ],
             "\u0928\u092e\u0938\u094d\u0924\u0947",
-            "en",
+            "hi",
         ),
     ],
 )
@@ -202,6 +211,73 @@ def test_explicit_language_switch_overrides_the_conversation_lock():
     )
 
 
+@pytest.mark.parametrize(
+    ("transcript", "expected_language"),
+    [
+        ("\u0928\u092e\u0938\u094d\u0924\u0947", "hi"),
+        (
+            "\u092e\u0941\u091d\u0947 \u092c\u093e\u0924 "
+            "\u0915\u0930\u0928\u0940 \u0939\u0948",
+            "hi",
+        ),
+        ("Mujhe aaj thoda stress ho raha hai.", "hinglish"),
+        ("Namaste, mujhe baat karni hai.", "hinglish"),
+    ],
+)
+def test_first_turn_detects_hindi_and_hinglish(transcript, expected_language):
+    assert voice_service.resolve_response_language(transcript) == expected_language
+
+
+@pytest.mark.parametrize(
+    ("prior_message", "transcript", "expected_language"),
+    [
+        (
+            "I have been feeling stressed about work lately.",
+            "Mujhe aaj stress ho raha hai.",
+            "hinglish",
+        ),
+        (
+            "I have been feeling stressed about work lately.",
+            "Mujhe coffee.",
+            "hinglish",
+        ),
+        (
+            "I have been feeling stressed about work lately.",
+            "\u092e\u0941\u091d\u0947 \u0915\u093e\u092e "
+            "\u0915\u094b \u0932\u0947\u0915\u0930 \u0924\u0928\u093e\u0935 "
+            "\u0939\u0948",
+            "hi",
+        ),
+        (
+            "Mujhe aaj stress ho raha hai.",
+            "I feel anxious about work today.",
+            "en",
+        ),
+        (
+            "Main aaj thoda pareshan hoon.",
+            "Yes, that sounds good.",
+            "hinglish",
+        ),
+        (
+            "I have been feeling stressed about work lately.",
+            "Haan.",
+            "en",
+        ),
+    ],
+)
+def test_clear_language_shifts_switch_but_acknowledgements_do_not(
+    prior_message,
+    transcript,
+    expected_language,
+):
+    history = [{"role": "user", "content": prior_message}]
+
+    assert (
+        voice_service.resolve_response_language(transcript, history)
+        == expected_language
+    )
+
+
 @pytest.mark.anyio
 async def test_stream_voice_turn_emits_metadata_audio_and_complete(
     mock_stream_dependencies,
@@ -217,7 +293,7 @@ async def test_stream_voice_turn_emits_metadata_audio_and_complete(
         events.append(event)
 
     assert events[0]["type"] == "metadata"
-    assert events[0]["transcript"] == "Hello Saara"
+    assert events[0]["transcript"] == "Hello Mizu"
     assert "mode" in events[0]
     assert events[0]["vocal_cue"] == {
         "cue": "elevated_variation",
@@ -383,7 +459,7 @@ async def test_stream_voice_turn_propagates_generation_error(
     monkeypatch,
 ):
     async def fake_transcribe_audio(**kwargs):
-        return "Hello Saara"
+        return "Hello Mizu"
 
     async def failing_reply_stream(**kwargs):
         raise RuntimeError("Groq connection failed")
@@ -404,7 +480,7 @@ async def test_stream_voice_turn_propagates_generation_error(
     monkeypatch.setattr(
         voice_service,
         "get_safety_response",
-        lambda mode: None,
+        lambda mode, response_language=None: None,
     )
 
     with pytest.raises(RuntimeError, match="Groq connection failed"):

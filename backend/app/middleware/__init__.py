@@ -1,1 +1,1 @@
-"""ASGI middleware used by the Saara backend."""
+"""ASGI middleware used by the Mizu backend."""

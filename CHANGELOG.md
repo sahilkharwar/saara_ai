@@ -1,15 +1,35 @@
-# SAARA / ETERNIA — Master Project Change Log
+# MIZU / ETERNIA — Master Project Change Log
 
 **Log version:** 1.9
-**Last updated:** 6 December 2026
+**Last updated:** 9 December 2026
 **Project root (Windows):** `C:\Users\sahil\Desktop\voicesense-ai`  
 **Previous product name:** VoiceSense AI  
-**Current product name:** Saara  
+**Current product name:** Mizu
 **Host platform:** Eternia  
 **Current development phase:** Voice-pipeline release hardening and main Eternia integration handoff
 **Current delivery status:** Provider-locked Cartesia TTS, opt-in Edge fallback, strict conversation language locking, intentional-speech barge-in gating, consented background memory saving, WebSocket origin checks, integration documentation, quota enforcement, and resilient session cleanup are present in code. Full browser acceptance and host SSO/token exchange remain pending; see the verification record below.
 
 > **Record-keeping rule:** This log distinguishes implementation, automated test evidence, manual runtime observations, hypotheses and pending work. A passing unit test is not evidence that a live browser voice session works. This is a reconstructed cumulative project log from the supplied Version 1.2 change log, the subsequent 5 November records and confirmed conversation results. It is not a Git commit history or a byte-for-byte inventory of every change ever made.
+
+---
+
+## Recent release updates — 9 December 2026
+
+### Added / changed
+
+- **Mizu product rename:** Updated active UI copy, prompts, logs, service labels, documentation, tests, and internal state identifiers. Kept existing API routes, environment variable names, Eternia `SAARA_*` postMessage contract, and the `saara_onboarding_*` local-storage key compatible.
+- **Strict answer scope:** Mizu answers only about the user's feelings, routines, personal/social life and consented memories; mental wellbeing and coping; or Eternia features and progress. Other requests receive a short redirect in the active language. Diagnosis/prescribing are prohibited, and expanded English/Roman-Hindi/Devanagari self-harm phrases select a localized safe-support path.
+- **Language lock:** Text and voice turns now use the same persistent `en` / `hinglish` / `hi` selection. Hinglish stays Roman-script and feminine first-person grammar is kept in Hindi/Hinglish.
+- **Lower prompt/context cost:** The assistant now selects only relevant Eternia guide sections. For the same synthetic Hinglish Peer Connect request and history, prompt plus context fell from **14,038 to 5,911 characters (57.9%)**. History caps changed from 6 × 600 to 4 × 420 characters; memory context from 900 to 600; identity context from 120 to 80. The voice cap remains 112 tokens with `reasoning_effort="none"`; reusable Groq/Cartesia clients remain in place.
+- **Earlier speech and diagnostics:** Streamed voice can queue a word-bounded segment after at least five words / 28 characters, in addition to sentence/clause boundaries. Logs include prompt character counts and existing first-token, first-text, first-audio, queue, synthesis, and total-turn timings without recording prompt contents.
+- **Selective background memory:** With consent active, extraction automatically saves only durable user preferences, personal details, relationships and meaningful events. It skips noise/trivia and disallowed categories, deduplicates candidates, rechecks consent before persistence, and does not delay the response.
+
+### Verification
+
+- A live Groq/Cartesia before/after latency benchmark was not run; the 57.9% figure is a repeatable prompt-size comparison, not a latency claim. Runtime logs now expose the stages needed for a comparable live measurement.
+- Backend: `python -m pytest tests -q` — **181 passed**, two dependency deprecation warnings.
+- Frontend: `npm run build` — passed; Vite reports the existing `__dirname` configuration warning.
+- Scoped Ruff `E`/`F`/`I` checks on changed backend modules/tests — passed.
 
 ---
 
@@ -24,7 +44,7 @@ These updates are code/documentation changes in the working release. They do not
 - **Strict TTS voice/provider selection:** Cartesia uses only `settings.cartesia_model` and the configured English or Hindi/Hinglish voice ID. English is locked to `db6b0ed5-d5d3-463d-ae85-518a07d3c2b4` by default and in the safe env template. Missing language-specific IDs fail closed rather than borrowing the other language's voice. Edge TTS is an explicitly configured fallback and is disabled by default; enabling it logs the fallback provider, language, and configured voice without logging response text or credentials.
 - **Language locking:** Keep the established `en`, `hinglish`, or `hi` response language across turns and change only on explicit language requests. Prompts enforce English-only, Roman Hinglish, or Devanagari Hindi output with consistent feminine first-person language.
 - **Intentional-speech barge-in:** The bundled UI requires RMS above `0.04` for `600 ms` (with brief-pause tolerance) before interrupting playback; short candidate recordings are discarded. Explicit user stop remains available.
-- **Minimal Eternia-aligned UI and memory:** Apply the light lavender/white/purple card design and remove the voice-screen Memory settings control. The consent prompt remains; after explicit consent, background extraction saves new approved memories without per-item UI. No automatic approval is applied to older pending proposals. Memory requests receive warm active-language acknowledgements without invented privacy refusals, personal-record redirects, or claims that persistent memory is unavailable. Saara does not claim a specific detail was saved without confirmation. Extraction prioritizes explicit durable facts while retaining consent checks before model use and persistence; it remains background work and does not delay voice delivery.
+- **Minimal Eternia-aligned UI and memory:** Apply the light lavender/white/purple card design and remove the voice-screen Memory settings control. The consent prompt remains; after explicit consent, background extraction saves new approved memories without per-item UI. No automatic approval is applied to older pending proposals. Memory requests receive warm active-language acknowledgements without invented privacy refusals, personal-record redirects, or claims that persistent memory is unavailable. Mizu does not claim a specific detail was saved without confirmation. Extraction prioritizes explicit durable facts while retaining consent checks before model use and persistence; it remains background work and does not delay voice delivery.
 - **WebSocket/session security and resilience:** Reject browser WebSocket origins outside `CORS_ORIGINS`, retain the short-lived single-use session ticket, bound audio/control frames, enforce the daily quota, and retry transient Supabase transport errors once during session teardown without crashing the disconnect path.
 - **Main-site handoff:** Replace the starter README with the end-to-end integration protocol, environment reference, auth/SSO caveat, page-context/widget messaging, deployment guidance, and client event/audio handling. Add safe backend/frontend environment templates.
 
@@ -51,7 +71,7 @@ These updates record work verified in the current development sessions; they do 
 - **Acoustic delivery cues:** Added vectorized RMS/F0/voiced-frame/spectral-brightness analysis with PyAV decoding, a two-second analysis cap, startup decoder warmup, cautious text-mode-aware prompt fusion, and allowlisted WebSocket cue metadata. Short, clipped, silent, or undecodable audio yields no cue. A synthetic one-second WebM benchmark measured 8.29 ms median / 28.15 ms p95 over 20 runs; one scheduler outlier reached 59.58 ms, so this is not a hard latency guarantee or live-device acceptance.
 - **Voice context caching:** Added a thread-safe 60-second TTL cache keyed by user and context type for memory and identity context. Consent changes invalidate memory context; profile and memory updates invalidate relevant cached values. Tests cover TTL expiry, user isolation, repeated retrieval, and consent/profile invalidation.
 - **Memory hygiene:** Duplicate checks now normalize Unicode, punctuation, case, and whitespace both against stored memories and within an extraction batch. Added `backend/scripts/deduplicate_memories.py`; dry-run is the default, while `--apply` marks duplicate records inactive/superseded without deleting them and guards updates with user ID, active status, and unchanged content.
-- **Eternia widget state:** Embedded Saara now sends `SAARA_WIDGET_STATE` to the configured parent origin on initial render and compact/expanded changes, including compact state and measured dimensions. The parent must listen for this event; host-side behavior and SSO remain unverified without the Eternia contract/repository.
+- **Eternia widget state:** Embedded Mizu now sends `SAARA_WIDGET_STATE` to the configured parent origin on initial render and compact/expanded changes, including compact state and measured dimensions. The parent must listen for this event; host-side behavior and SSO remain unverified without the Eternia contract/repository.
 - **Production hardening:** Added bounded process-local IP rate limits (120 general, 10 login/register, 20 voice requests per minute), explicit HTTP(S)-origin validation for CORS, production checks for a 32-character JWT secret/Groq/database credentials/HTTPS CORS, and a 16 KiB live-WebSocket JSON control-frame limit. Existing HTTP upload and WebSocket binary audio limits remain enforced.
 - **Other existing work confirmed by repository review:** Consent-gated memory save/propose/review/edit/delete operations and duplicate checks exist; acoustic delivery cues are analyzed off the event loop and passed to Groq with non-diagnostic instructions; Eternia page-context messages are checked against the configured parent origin and their fields are bounded/sanitized. These implementations are partial against the broader feature requests; see Section 13.
 
@@ -72,13 +92,13 @@ These updates record work verified in the current development sessions; they do 
 
 ## 1. Product overview and intent
 
-Saara is a voice-first AI companion intended to be embedded as a feature/module inside the Eternia website. It is not intended to be a separate public companion website.
+Mizu is a voice-first AI companion intended to be embedded as a feature/module inside the Eternia website. It is not intended to be a separate public companion website.
 
 ### Intended experience
 
-- Authenticated Eternia users can access Saara from within the host platform.
+- Authenticated Eternia users can access Mizu from within the host platform.
 - Eternia remains the source of truth for user identity, authentication and roles.
-- Saara proactively welcomes and onboards the user, explains relevant Eternia features, guides the user and helps track progress.
+- Mizu proactively welcomes and onboards the user, explains relevant Eternia features, guides the user and helps track progress.
 - Users can interact by text and voice.
 - The voice pipeline is intended to support multilingual speech, including Hindi.
 - The AI response should be displayed even when speech synthesis is temporarily unavailable.
@@ -95,7 +115,7 @@ The following were part of the broader product vision or earlier planning. They 
 - A more elaborate holographic/cartoon avatar experience.
 - Deep awareness of the current Eternia page, feature and user progress.
 
-The user previously discussed a separate Windows-based voice assistant with emotion recognition and local audio processing. Do not silently merge that separate brief into the Eternia Saara MVP. Confirm scope before implementing it here.
+The user previously discussed a separate Windows-based voice assistant with emotion recognition and local audio processing. Do not silently merge that separate brief into the Eternia Mizu MVP. Confirm scope before implementing it here.
 
 ---
 
@@ -117,7 +137,7 @@ The user previously discussed a separate Windows-based voice assistant with emot
 | Primary Hindi voice      | `hi-IN-SwaraNeural`                                  | Preserve as primary unless evidence and user approval justify a change                                                  |
 | Diagnostic Hindi voice   | `hi-IN-MadhurNeural`                                 | Tested in isolation; not confirmed as an active production fallback                                                     |
 | Diagnostic English voice | `en-US-AriaNeural`                                   | Control voice for diagnosis; not a product voice decision                                                               |
-| Authentication           | Saara-issued Bearer JWT in current application flow  | Works in current app flow; Eternia SSO is not complete                                                                  |
+| Authentication           | Mizu-issued Bearer JWT in current application flow  | Works in current app flow; Eternia SSO is not complete                                                                  |
 | Avatar                   | Live2D canvas integration                            | Portrait framing and speaking-state mouth animation have been updated; final UX acceptance pending                      |
 | Testing                  | Pytest; frontend TypeScript check and Vite build     | Automated checks exist; live end-to-end verification remains incomplete                                                 |
 | Deployment               | Docker/cloud deployment discussed                    | Production deployment and monitoring are not verified complete                                                          |
@@ -137,8 +157,8 @@ That is historical architecture information from an earlier stage. The later imp
 
 1. Preserve the existing FastAPI + Supabase PostgreSQL + Groq + Whisper + Edge TTS baseline unless evidence and the user justify a change.
 2. Keep `hi-IN-SwaraNeural` as the preferred primary Hindi voice during diagnosis.
-3. Eternia owns identity, authentication and roles. Saara must not invent a parallel host identity model once host SSO is integrated.
-4. The user currently has access to the Saara repository; the Eternia repository is not available in this workstream.
+3. Eternia owns identity, authentication and roles. Mizu must not invent a parallel host identity model once host SSO is integrated.
+4. The user currently has access to the Mizu repository; the Eternia repository is not available in this workstream.
 5. Do not replace working infrastructure or rewrite broad modules speculatively.
 6. Inspect the current file before editing it; work one file or one logical change at a time.
 7. Provide exact Windows PowerShell commands and wait for output before proceeding.
@@ -150,9 +170,9 @@ That is historical architecture information from an earlier stage. The later imp
 
 ### 3.1 Product naming and system architecture
 
-- The project began under the name **VoiceSense AI** and was subsequently referred to as **Saara**.
+- The project began under the name **VoiceSense AI** and was subsequently referred to as **Mizu**.
 - **Eternia** was established as the host website/platform.
-- The product direction was changed/clarified: Saara is embedded inside Eternia, not a standalone end-user product.
+- The product direction was changed/clarified: Mizu is embedded inside Eternia, not a standalone end-user product.
 - The intended deployment has a separately deployed FastAPI backend and React + Vite + TypeScript frontend.
 - Eternia remains the system of record for identity, authentication and user roles.
 - The voice stack baseline includes Groq, Whisper/Groq Whisper and Edge TTS.
@@ -311,14 +331,14 @@ A route-order issue was identified: a dynamic path `/voice/{conversation_id}` co
 Resolution recorded:
 
 - Register the specific `/voice/session-ticket` route before the dynamic conversation route.
-- The endpoint requires the current Saara Bearer JWT.
+- The endpoint requires the current Mizu Bearer JWT.
 - A successful response contains a short-lived, single-use voice session ticket, a 60-second expiry and the requested conversation ID.
 - The WebSocket authentication flow hashes the supplied ticket and consumes the hash through `voice_session_repository.consume_ticket(...)`.
 - A manual ticket-reuse check succeeded: the ticket worked once and was rejected on reuse.
 
 On 5 November, Swagger/live calls to `POST /api/v1/voice/session-ticket` returned **HTTP 200**. The actual temporary ticket is a secret; never reuse or reproduce a ticket from old logs. Request a fresh one for each test.
 
-Current integration gap: the ticket flow depends on a Saara Bearer JWT. Eternia host SSO/trusted identity exchange has not yet been completed.
+Current integration gap: the ticket flow depends on a Mizu Bearer JWT. Eternia host SSO/trusted identity exchange has not yet been completed.
 
 ### 3.9 Frontend foundation and authentication
 
@@ -672,7 +692,7 @@ No audio was received. Please verify that your parameters are correct.
 The retry log identified one segment of **11 characters** and showed retry attempts with 1, 2 and 4 second delays, followed by:
 
 ```text
-Saara TTS segment failed after retry policy; preserving text response.
+Mizu TTS segment failed after retry policy; preserving text response.
 segment=1 characters=11
 ```
 
@@ -734,7 +754,7 @@ The project is not stuck at the FastAPI scaffold or basic authentication level. 
 - The punctuation-only guard does not fix this current case because the failing segment is reported as 11 characters.
 - The text fallback is intended to preserve the reply, but audible Hindi fallback and full UI recovery still need live verification.
 
-**Impact:** This prevents acceptance of the key voice-first user experience. Do not mark Saara's Hindi voice experience complete while this persists.
+**Impact:** This prevents acceptance of the key voice-first user experience. Do not mark Mizu's Hindi voice experience complete while this persists.
 
 ### 7.2 Root cause is still unconfirmed
 
@@ -744,7 +764,7 @@ Potential areas to discriminate through controlled tests include:
 - Network path, proxy, VPN, firewall or IP/service restrictions.
 - `edge-tts` client/library compatibility and WebSocket handshake/session behavior.
 - Exact voice/rate/pitch/text request parameters.
-- Saara wrapper behavior, cancellation or timing.
+- Mizu wrapper behavior, cancellation or timing.
 - Concurrent requests from the same process or duplicate frontend turn creation.
 
 These are **investigation hypotheses**, not established root causes. Repeatedly increasing retry counts or switching voice providers without evidence is not a permanent solution.
@@ -759,7 +779,7 @@ Two `POST /api/v1/conversations` calls and two new IDs were observed in one run.
 
 ### 7.5 Host SSO and Eternia integration are incomplete
 
-- Current tested access uses Saara's own Bearer JWT.
+- Current tested access uses Mizu's own Bearer JWT.
 - Eternia is supposed to remain the source of truth for identity and roles.
 - The Eternia repository is unavailable in this workstream, preventing complete validation of host-side auth, iframe/embedding behavior and identity exchange.
 - This is an integration dependency, not a failure in the current local login route.
@@ -789,7 +809,7 @@ The main schedule risk is the unresolved live voice pipeline plus the separate E
 
 ## 8. Historical controlled diagnostic plan from 5 November 2026 — superseded
 
-**Do not edit code before running and reviewing this diagnostic.** It tests `edge_tts` directly outside FastAPI/Saara, and compares two Swara attempts, two Madhur attempts and one English Aria control attempt.
+**Do not edit code before running and reviewing this diagnostic.** It tests `edge_tts` directly outside FastAPI/Mizu, and compares two Swara attempts, two Madhur attempts and one English Aria control attempt.
 
 Run in a new PowerShell terminal:
 
@@ -818,7 +838,7 @@ TEXT_HINDI = (
     "\u0938\u0915\u0924\u0940 \u0939\u0942\u0901?"
 )
 
-TEXT_ENGLISH = "Hello, I am Saara. How can I help you today?"
+TEXT_ENGLISH = "Hello, I am Mizu. How can I help you today?"
 
 TESTS = [
     ("Swara - primary 1", "hi-IN-SwaraNeural", TEXT_HINDI),
@@ -867,7 +887,7 @@ asyncio.run(main())
 | Swara fails but Madhur succeeds consistently | Inspect voice configuration and consider a controlled secondary-voice fallback while retaining Swara as primary                                                                       |
 | Both Hindi voices fail, Aria succeeds        | Investigate Hindi voice service behavior/availability and request parameters; do not assume the text itself is the cause                                                              |
 | All voices fail                              | Investigate Edge endpoint/network/proxy/IP/service restrictions and package compatibility                                                                                             |
-| All direct tests succeed                     | Compare direct `edge_tts.Communicate` with Saara's `generate_edge_speech()` using identical text, voice and rate/pitch/volume; inspect wrapper, cancellation and concurrency behavior |
+| All direct tests succeed                     | Compare direct `edge_tts.Communicate` with Mizu's `generate_edge_speech()` using identical text, voice and rate/pitch/volume; inspect wrapper, cancellation and concurrency behavior |
 
 A second Edge voice is still the same upstream provider, not an independent provider-level fallback. Consider a local independent TTS option only after test evidence and a discussion of language quality, runtime dependencies, latency and packaging.
 
@@ -879,7 +899,7 @@ A second Edge voice is still the same upstream provider, not an independent prov
 
 - [ ] Run the direct Edge diagnostic from Section 8 and record the complete output.
 - [ ] Inspect current `backend/app/services/text_to_speech.py`; identify why the failed production request lists only Swara as eligible.
-- [ ] Compare direct library behavior with the Saara wrapper under identical settings.
+- [ ] Compare direct library behavior with the Mizu wrapper under identical settings.
 - [ ] Confirm whether browser `speechSynthesis` fallback speaks Hindi audibly on the actual test machine/browser.
 - [ ] Verify browser receives and displays the generated response text when Edge fails.
 - [ ] Verify the client receives the terminal `turn_complete` event after success and failure.
@@ -903,7 +923,7 @@ A second Edge voice is still the same upstream provider, not an independent prov
 - [ ] Complete SSO or secure host-token exchange so Eternia remains the identity source of truth.
 - [ ] Validate access control for authenticated and unauthenticated users.
 - [ ] Complete iframe/embedded module messaging, origin restrictions and logout/session-expiry behavior.
-- [ ] Verify host-to-Saara user context and permitted feature/progress context.
+- [ ] Verify host-to-Mizu user context and permitted feature/progress context.
 
 ### Priority 3 — Production and broader scope
 
@@ -1007,7 +1027,7 @@ This section supersedes the 5 November “current blocker,” diagnostic plan, a
 | **Task 2 — Acoustic delivery cues** | Implemented and regression-tested | Vectorized analysis extracts RMS dynamics, F0 spread, voiced-frame ratio, and spectral brightness after in-process PyAV decoding, capped to the first two seconds. Short/clipped/silent/undecodable samples are skipped; cues are fused with text-derived modes in Groq guidance and allowlisted in WebSocket metadata. Dedicated tests cover cue extraction, safety/playful prompt behavior, and metadata sanitization. A synthetic 1-second WebM run measured 8.29 ms median / 28.15 ms p95 / 59.58 ms maximum over 20 runs; real-device performance and complete live-turn acceptance remain unverified. |
 | **Task 3 — Context caching** | Implemented and regression-tested | A thread-safe, 60-second cache is keyed by user ID and context kind. Memory/identity lookups are cached, cache invalidation is wired to consent and profile/memory changes, and tests cover expiry, user isolation, retrieval reuse, and invalidation. |
 | **Task 4 — Memory hygiene** | Implemented and regression-tested | Memory duplicate checks normalize Unicode, case, punctuation, and whitespace for stored records and same-turn extraction candidates. `backend/scripts/deduplicate_memories.py` defaults to read-only reporting; `--apply` archives duplicates as inactive/superseded, preserves the rows, and guards writes by user, active state, ID, and expected content. Tests cover canonical selection (approved first, otherwise oldest), user isolation, CLI default, archive behavior, and duplicate proposals. Back up the target database and inspect the dry-run before applying. |
-| **Task 5 — Eternia integration** | Partially implemented; host auth blocked | Inbound page context is accepted only from `window.parent` at the configured HTTP(S) origin; schema fields are bounded/sanitized. Saara emits `SAARA_WIDGET_STATE` with compact state and measured width/height. Current auth remains Saara-issued JWT login, with no host-token exchange or refresh. The requested secure SSO/refresh flow cannot be implemented or verified without the host issuer/audience, verification/JWKS contract, event schema, and Eternia repository. |
+| **Task 5 — Eternia integration** | Partially implemented; host auth blocked | Inbound page context is accepted only from `window.parent` at the configured HTTP(S) origin; schema fields are bounded/sanitized. Mizu emits `SAARA_WIDGET_STATE` with compact state and measured width/height. Current auth remains Mizu-issued JWT login, with no host-token exchange or refresh. The requested secure SSO/refresh flow cannot be implemented or verified without the host issuer/audience, verification/JWKS contract, event schema, and Eternia repository. |
 | **Task 6 — Production readiness** | Partially implemented and regression-tested | CORS rejects wildcards/non-origin URLs; production settings require a 32-character JWT secret, Groq key, selected database credentials, and HTTPS origins. HTTP upload bodies, live binary audio, chunk count, and JSON control frames are bounded. A bounded process-local IP limiter applies configurable defaults of 120 general, 10 login/register, and 20 voice requests per minute. This limiter is not shared across workers/instances; a shared store or trusted gateway policy is still required for multi-worker production. Deployment, monitoring, trusted-proxy configuration, and security/load acceptance remain unverified. |
 | **Live UX / performance** | Not fully accepted | User-provided logs confirm `/voice/daily-usage` and `/voice/session-ticket` returned HTTP 200 and the WebSocket was accepted. This does not verify transcription, generated response, MP3 playback, TTS fallback, UI recovery, or quota exhaustion in a real browser. The measured ~5-second Groq time-to-first-token also means the requested 2–3-second complete response target is not established. |
 | **Avatar and accessibility** | Partially verified | Live2D and speaking-state presentation code exist, but visual acceptance, assistive-technology review, reduced-motion behavior across the product, and device/browser coverage remain to be completed. |

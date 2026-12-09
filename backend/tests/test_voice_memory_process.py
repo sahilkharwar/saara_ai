@@ -13,7 +13,7 @@ async def test_process_voice_turn_passes_user_memory(monkeypatch):
     captured = {}
 
     async def fake_transcribe_audio(**kwargs):
-        return "Hello Saara"
+        return "Hello Mizu"
 
     async def fake_memory_context(user_id):
         captured["user_id"] = user_id
@@ -47,7 +47,9 @@ async def test_process_voice_turn_passes_user_memory(monkeypatch):
         lambda transcript: SimpleNamespace(value="general"),
     )
     monkeypatch.setattr(
-        voice_service, "get_safety_response", lambda mode: None
+        voice_service,
+        "get_safety_response",
+        lambda mode, response_language=None: None,
     )
 
     result = await voice_service.process_voice_turn(
@@ -118,7 +120,9 @@ async def test_process_voice_turn_does_not_wait_for_background_memory_extraction
         lambda transcript: SimpleNamespace(value="general"),
     )
     monkeypatch.setattr(
-        voice_service, "get_safety_response", lambda mode: None
+        voice_service,
+        "get_safety_response",
+        lambda mode, response_language=None: None,
     )
     monkeypatch.setattr(
         voice_service.memory_extraction_service,

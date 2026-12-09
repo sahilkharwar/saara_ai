@@ -23,6 +23,10 @@ SAFETY_PATTERNS = [
     r"\bcan't stay safe\b",
     r"\bcannot stay safe\b",
     r"\bno reason to live\b",
+    r"\bdon't want to live\b",
+    r"\bdo not want to live\b",
+    r"\bwish i (?:was|were) dead\b",
+    r"\bbetter off dead\b",
     r"\bthinking of ending my life\b",
     r"\bthinking of ending it\b",
     r"\bkhud ko maar\b",
@@ -31,6 +35,9 @@ SAFETY_PATTERNS = [
     r"\bmar jana chahti\b",
     r"\bjeena nahi chahta\b",
     r"\bjeena nahi chahti\b",
+    r"\bmujhe jeena nahi hai\b",
+    r"\bmain apni jaan (?:de|dena|dene) (?:chahta|chahti)\b",
+    r"\bkhud ko (?:maar|khatam) (?:dunga|dungi|doon)\b",
     r"\bzindagi khatam\b",
     r"\bkhudkushi\b",
     r"आत्महत्या",
@@ -39,6 +46,9 @@ SAFETY_PATTERNS = [
     r"मर जाना चाहती",
     r"जीना नहीं चाहता",
     r"जीना नहीं चाहती",
+    r"मरना चाहता",
+    r"मरना चाहती",
+    r"जीना नहीं है",
 ]
 
 CELEBRATE_PATTERNS = [

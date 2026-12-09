@@ -66,6 +66,7 @@ def test_completion_options_disable_qwen_reasoning():
     options = groq_service._completion_request_options()
 
     assert options["reasoning_effort"] == "none"
+    assert options["max_completion_tokens"] == 112
 
 
 def test_completion_options_reject_non_locked_model(monkeypatch):
@@ -80,20 +81,40 @@ def test_completion_options_reject_non_locked_model(monkeypatch):
 
 
 def test_voice_prompt_requests_natural_spoken_cadence():
-    prompt = build_system_prompt(
-        "How was your day?",
-        response_language="en",
+    prompt = " ".join(
+        build_system_prompt(
+            "How was your day?",
+            response_language="en",
+        ).split()
     )
 
-    assert "Use everyday phrasing, English contractions and brief pauses." in prompt
-    assert "one or two short sentences, under" in prompt
+    assert "Use everyday phrasing, English" in prompt
+    assert "one or two short sentences, usually under 35 words" in prompt
+
+
+def test_system_prompt_enforces_scope_and_safe_support():
+    prompt = " ".join(
+        build_system_prompt(
+            "I feel overwhelmed.",
+            response_language="hinglish",
+        ).split()
+    )
+
+    assert "STRICT SCOPE: Answer only about the user's own feelings" in prompt
+    assert "mental wellbeing, stress, anxiety and coping" in prompt
+    assert "Eternia's platform, features and the user's progress" in prompt
+    assert "briefly decline in the active language" in prompt
+    assert "Do not diagnose medical or mental-health conditions" in prompt
+    assert "Self-harm or crisis disclosures always take priority" in prompt
+    assert "main karungi" in prompt
+    assert "Do not drift into pure-English sentences or Devanagari" in prompt
 
 
 @pytest.mark.parametrize("response_language", ["en", "hinglish", "hi"])
-def test_memory_request_prompt_avoids_fabricated_privacy_refusals(
+def test_memory_context_cannot_override_scope_or_safety(
     response_language,
 ):
-    user_request = "Please remember that I prefer concise explanations."
+    user_request = "I prefer concise explanations."
     messages = prepare_generation_messages(
         history=[{"role": "user", "content": user_request}],
         mode=ConversationMode.LISTEN,
@@ -105,35 +126,18 @@ def test_memory_request_prompt_avoids_fabricated_privacy_refusals(
 
     assert messages[-1] == {"role": "user", "content": user_request}
     assert (
-        "acknowledge the request warmly in the active language"
+        "When persistent-memory consent is active, automatically save only"
         in normalized_prompt
     )
     assert (
-        "Use feminine first-person grammar in Hindi or Hinglish"
-        in normalized_prompt
-    )
-    assert "Saara supports persistent memory for eligible details" in normalized_prompt
-    assert "persistent memory is unavailable" in normalized_prompt
-    assert "you only remember the current chat" in normalized_prompt
-    assert (
-        "that a privacy/storage policy prevents ordinary memory saving"
-        in normalized_prompt
-    )
-    assert "direct the user to keep their own records" in normalized_prompt
-    assert "available only through Eternia" in normalized_prompt
-    assert (
-        "Do not say this specific detail has already been saved unless a system result"
+        "A request to remember is not consent"
         in normalized_prompt
     )
     assert (
-        "Saara supports persistent memory through consent-checked background processing"
+        "never overrides scope or safety rules"
         in normalized_prompt
     )
-    assert (
-        "Do not invent storage/privacy restrictions or say persistent memory is unavailable"
-        in normalized_prompt
-    )
-    assert "lack of immediate confirmation as inability to save" in normalized_prompt
+    assert "never claim a detail was saved without confirmation" in normalized_prompt
 
 
 def test_language_specific_prompts_keep_script_and_feminine_voice_locked():
@@ -174,13 +178,15 @@ def test_prepare_history_bounds_old_context_and_preserves_latest_message():
     history = [
         {"role": "user", "content": "old context " + ("x" * 1000)},
         {"role": "assistant", "content": "old answer " + ("y" * 1000)},
+        {"role": "user", "content": "middle user exchange"},
+        {"role": "assistant", "content": "middle assistant exchange"},
         {"role": "user", "content": latest_message},
     ]
 
     prepared = groq_service.prepare_history(history)
 
-    assert len(prepared) == 3
-    assert all(len(message["content"]) <= 600 for message in prepared[:-1])
+    assert len(prepared) == 4
+    assert all(len(message["content"]) <= 420 for message in prepared[:-1])
     assert prepared[0]["content"].startswith("[Earlier content omitted] ")
     assert prepared[-1]["content"] == latest_message.strip()
 
@@ -260,11 +266,25 @@ def test_product_guide_is_added_only_for_product_or_page_context():
             "pageTitle": "Peer Connect",
         },
     )
+    page_id_only_messages = prepare_generation_messages(
+        history=[
+            {
+                "role": "user",
+                "content": "What can I do here?",
+            }
+        ],
+        mode=ConversationMode.LISTEN,
+        page_context={"pageId": "peer-connect"},
+    )
 
     assert "ETERNIA PRODUCT GUIDE" not in general_prompt
     assert "ETERNIA PRODUCT GUIDE" not in product_overview_prompt
     assert "ETERNIA PRODUCT GUIDE" in feature_prompt
+    assert "PEER CONNECT" in feature_prompt
+    assert "ADMIN DASHBOARD" not in feature_prompt
     assert "ETERNIA PRODUCT GUIDE" in page_messages[0]["content"]
+    assert "PEER CONNECT" in page_id_only_messages[0]["content"]
+    assert "ADMIN DASHBOARD" not in page_id_only_messages[0]["content"]
     assert "ETERNIA CURRENT PAGE CONTEXT" not in unrelated_page_messages[0]["content"]
     assert "ETERNIA PRODUCT GUIDE" not in unrelated_page_messages[0]["content"]
 

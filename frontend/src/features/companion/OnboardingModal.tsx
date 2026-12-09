@@ -8,11 +8,11 @@ interface OnboardingModalProps {
 
 const GOALS = [
   "Learn about Eternia",
-  "Improve productivity",
-  "Organize my daily tasks",
-  "Explore learning opportunities",
-  "Get personalized assistance",
-  "Just explore Saara",
+  "Explore Eternia's learning features",
+  "Organize my daily routine",
+  "Reflect on my wellbeing",
+  "Talk through my feelings or relationships",
+  "Just explore Mizu",
 ];
 
 export default function OnboardingModal({
@@ -50,11 +50,11 @@ export default function OnboardingModal({
 
   return (
     <div
-      className="saara-onboarding-backdrop"
+      className="mizu-onboarding-backdrop"
       role="presentation"
     >
       <section
-        className="saara-onboarding-modal"
+        className="mizu-onboarding-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="onboarding-title"
@@ -69,7 +69,7 @@ export default function OnboardingModal({
         </div>
 
         <p className="onboarding-eyebrow">
-          SAARA · YOUR AI COMPANION
+          MIZU · YOUR AI COMPANION
         </p>
 
         {step === 0 && (
@@ -83,10 +83,10 @@ export default function OnboardingModal({
             </h2>
 
             <p className="onboarding-description">
-              I'm Saara, your AI companion inside Eternia.
-              I'm here to help you explore, learn, organize
-              your activities, and make your experience
-              more personal.
+              I'm Mizu, your AI companion inside Eternia.
+              I can support your wellbeing, help you reflect
+              on routines and relationships, and guide you
+              through Eternia's features.
             </p>
 
             <div className="onboarding-info">
@@ -136,7 +136,7 @@ export default function OnboardingModal({
                 <span>03</span>
                 <p>
                   <strong>Speak naturally</strong>
-                  Start a voice conversation with Saara.
+                  Start a voice conversation with Mizu.
                 </p>
               </div>
             </div>

@@ -125,7 +125,7 @@ export function initializeEterniaPageContext(): () => void {
   const expectedOrigin = getTrustedParentOrigin();
   if (!expectedOrigin) {
     console.warn(
-      "Saara: VITE_ETERNIA_ORIGIN is missing or invalid; parent messaging is disabled.",
+      "Mizu: VITE_ETERNIA_ORIGIN is missing or invalid; parent messaging is disabled.",
     );
     return () => {};
   }
@@ -144,7 +144,7 @@ export function initializeEterniaPageContext(): () => void {
 
   window.addEventListener("message", handleMessage);
 
-  // Tell the Eternia parent that Saara is ready to receive page context.
+  // Tell the Eternia parent that Mizu is ready to receive page context.
   window.parent.postMessage({ type: "SAARA_READY" }, expectedOrigin);
 
   return () => {

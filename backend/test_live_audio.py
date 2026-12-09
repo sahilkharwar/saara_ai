@@ -74,7 +74,7 @@ async def main():
                 "type": "end_audio",
             }))
 
-            print("\nWaiting for Saara's response...\n")
+            print("\nWaiting for Mizu's response...\n")
 
             output_audio = None
 
@@ -95,7 +95,7 @@ async def main():
                     print("You said:", event.get("text"))
 
                 elif event_type == "response":
-                    print("Saara:", event.get("text"))
+                    print("Mizu:", event.get("text"))
                     print("Mode:", event.get("mode"))
 
                 elif event_type == "error":
@@ -106,7 +106,7 @@ async def main():
                     break
 
             if output_audio:
-                output_path = Path("saara_response.wav")
+                output_path = Path("mizu_response.wav")
                 output_path.write_bytes(output_audio)
                 print("\nSUCCESS: Response saved to", output_path.resolve())
             else:

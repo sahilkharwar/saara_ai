@@ -240,11 +240,11 @@ async def test_extraction_uses_only_two_recent_user_messages(monkeypatch):
     assert "Assistant text is not evidence." not in extraction_input
     assert "A recent durable fact." in extraction_input
     assert "I prefer concise explanations." in extraction_input
-    assert captured["max_completion_tokens"] == 384
+    assert captured["max_completion_tokens"] == 192
 
 
 @pytest.mark.anyio
-async def test_extraction_saves_new_memory_after_consent(monkeypatch):
+async def test_extraction_saves_preference_without_save_command(monkeypatch):
     captured = {}
     monkeypatch.setattr(
         extraction_module,
@@ -278,9 +278,7 @@ async def test_extraction_saves_new_memory_after_consent(monkeypatch):
         conversation_history=[
             {
                 "role": "user",
-                "content": (
-                    "Please remember that I prefer concise explanations."
-                ),
+                "content": "I prefer concise explanations.",
             }
         ],
     )
@@ -288,19 +286,51 @@ async def test_extraction_saves_new_memory_after_consent(monkeypatch):
     assert result == [expected]
     extraction_prompt = captured["messages"][0]["content"]
     extraction_input = captured["messages"][1]["content"]
+    assert "Do this automatically" in extraction_prompt
+    assert "meaningful personal events" in extraction_prompt
+    assert "Skip small talk, trivia, noise, guesses" in extraction_prompt
     assert (
-        "Prioritize durable details the user explicitly asks Saara to remember"
-        in extraction_prompt
-    )
-    assert (
-        "A request to remember does not grant memory consent"
+        "A request to remember does not grant consent"
         in " ".join(extraction_prompt.split())
     )
-    assert "Please remember that I prefer concise explanations." in extraction_input
+    assert "I prefer concise explanations." in extraction_input
     save.assert_awaited_once()
     assert save.await_args.kwargs["evidence"]["capture_method"] == (
         "automatic_extraction"
     )
+
+
+@pytest.mark.anyio
+async def test_extraction_skips_disallowed_candidate_category(monkeypatch):
+    candidate = {
+        "content": "The user follows the news.",
+        "category": "work",
+        "confidence": 0.9,
+    }
+    monkeypatch.setattr(
+        extraction_module,
+        "get_groq_client",
+        lambda: _fake_groq_client([candidate]),
+    )
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "has_memory_consent",
+        AsyncMock(return_value=True),
+    )
+    save = AsyncMock(return_value={"id": "memory-1"})
+    monkeypatch.setattr(
+        extraction_module.memory_service,
+        "save_extracted_memory",
+        save,
+    )
+
+    result = await extraction_module.memory_extraction_service.extract_and_save(
+        user_id="user-A",
+        conversation_history=[{"role": "user", "content": "I follow the news."}],
+    )
+
+    assert result == []
+    save.assert_not_awaited()
 
 
 @pytest.mark.anyio

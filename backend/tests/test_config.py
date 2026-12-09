@@ -17,6 +17,10 @@ def test_groq_model_defaults_to_locked_qwen_model():
     assert _settings().groq_model == "qwen/qwen3.8-27b"
 
 
+def test_app_name_defaults_to_mizu():
+    assert _settings().app_name == "Mizu AI"
+
+
 def test_groq_model_rejects_other_model_overrides():
     with pytest.raises(
         ValidationError,
@@ -71,7 +75,7 @@ def test_valid_production_configuration_is_accepted():
         database_provider="supabase",
         supabase_url="https://project.supabase.co",
         supabase_service_role_key="configured",
-        cors_origins=["https://saara.example.com"],
+        cors_origins=["https://mizu.example.com"],
     )
 
     assert config.environment == "production"
@@ -110,7 +114,7 @@ def test_production_requires_cartesia_or_explicit_fallback():
             database_provider="supabase",
             supabase_url="https://project.supabase.co",
             supabase_service_role_key="configured",
-            cors_origins=["https://saara.example.com"],
+            cors_origins=["https://mizu.example.com"],
         )
 
     config = _settings(
@@ -121,6 +125,6 @@ def test_production_requires_cartesia_or_explicit_fallback():
         database_provider="supabase",
         supabase_url="https://project.supabase.co",
         supabase_service_role_key="configured",
-        cors_origins=["https://saara.example.com"],
+        cors_origins=["https://mizu.example.com"],
     )
     assert config.cartesia_fallback_enabled is True

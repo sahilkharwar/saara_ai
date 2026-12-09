@@ -11,7 +11,7 @@ def mock_voice_pipeline(monkeypatch):
     captured["real_memory_helper"] = voice_service.get_voice_memory_context
 
     async def fake_transcribe_audio(**kwargs):
-        return "Hello Saara"
+        return "Hello Mizu"
 
     async def fake_generate_reply(**kwargs):
         captured["memory_context"] = kwargs.get("memory_context", "")
@@ -47,7 +47,9 @@ def mock_voice_pipeline(monkeypatch):
         voice_service, "generate_speech", fake_generate_speech
     )
     monkeypatch.setattr(
-        voice_service, "get_safety_response", lambda mode: None
+        voice_service,
+        "get_safety_response",
+        lambda mode, response_language=None: None,
     )
     monkeypatch.setattr(
         voice_service, "get_voice_memory_context", fake_memory_context

@@ -2,7 +2,7 @@
 import edge_tts
 
 async def main():
-    text = "Namaste, main Saara hoon. Aapse milkar achha laga."
+    text = "Namaste, main Mizu hoon. Aapse milkar achha laga."
 
     voices = [
         "hi-IN-SwaraNeural",
