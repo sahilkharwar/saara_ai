@@ -38,11 +38,11 @@ def build_system_prompt(
     [
         (
             "hi",
-            "CURRENT TURN: Reply in Hindi using Devanagari script.",
+            "CURRENT TURN: Reply in natural, idiomatic Hindi using Devanagari.",
         ),
         (
             "hinglish",
-            "CURRENT TURN: Reply in natural spoken Hinglish using Latin script.",
+            "CURRENT TURN: Reply in natural conversational Hinglish using Latin script.",
         ),
         (
             "en",
@@ -107,7 +107,7 @@ def test_system_prompt_enforces_scope_and_safe_support():
     assert "Do not diagnose medical or mental-health conditions" in prompt
     assert "Self-harm or crisis disclosures always take priority" in prompt
     assert "main karungi" in prompt
-    assert "Do not drift into pure-English sentences or Devanagari" in prompt
+    assert "all-English sentences or Devanagari" in prompt
 
 
 @pytest.mark.parametrize("response_language", ["en", "hinglish", "hi"])
@@ -162,15 +162,19 @@ def test_language_specific_prompts_keep_script_and_feminine_voice_locked():
 
     assert "Do not use Hindi/Hinglish words or fillers" in english_prompt
     assert "keep only unavoidable proper names and technical terms" in english_prompt
-    assert "Do not drift into pure-English sentences or Devanagari" in hinglish_prompt
+    assert "all-English sentences or Devanagari" in hinglish_prompt
     assert "main karungi" in hinglish_prompt
     assert "main bataungi" in hinglish_prompt
     assert "main sun rahi hoon" in hinglish_prompt
     assert "main samajh gayi" in hinglish_prompt
-    assert "predominantly natural Hindi" in hindi_prompt
-    assert "Avoid English sentences and foreign fillers" in hindi_prompt
+    assert "natural, idiomatic Hindi using Devanagari" in hindi_prompt
+    assert "correct natural verb agreement throughout" in hindi_prompt
+    assert "Avoid English sentences and unnecessary foreign fillers" in hindi_prompt
     assert "मैं करूँगी" in hindi_prompt
     assert "मैं समझ गई" in hindi_prompt
+    assert "Match the language of the user's current turn automatically" in (
+        english_prompt
+    )
 
 
 def test_prepare_history_bounds_old_context_and_preserves_latest_message():
@@ -305,7 +309,10 @@ def test_language_and_script_rules_are_present_in_every_mode(
     prompt = build_system_prompt(user_text, mode)
     normalized_prompt = " ".join(prompt.split())
 
-    assert "Use Devanagari for Hindi and Latin script for Hinglish" in normalized_prompt
+    assert (
+        "Use Devanagari Hindi when the current turn is in Devanagari, natural "
+        "Roman-script Hinglish"
+    ) in normalized_prompt
     assert "Keep each reply consistent in one language and script." in normalized_prompt
 
 
@@ -320,7 +327,10 @@ def test_proper_names_follow_selected_script_without_changing_identity():
     prompt = build_system_prompt("à¤®à¥‡à¤°à¤¾ à¤¨à¤¾à¤® à¤•à¥à¤¯à¤¾ à¤¹à¥ˆ?")
     normalized_prompt = " ".join(prompt.split())
 
-    assert "Preserve names in the selected script without changing identity." in normalized_prompt
+    assert (
+        "Preserve names in the selected script without changing identity"
+        in normalized_prompt
+    )
 
 
 def test_language_preference_is_consistent_and_explicit_request_wins():
@@ -329,7 +339,11 @@ def test_language_preference_is_consistent_and_explicit_request_wins():
     )
     normalized_prompt = " ".join(prompt.split())
 
-    assert "Follow the latest explicit language or script preference" in normalized_prompt
+    assert (
+        "Match the language of the user's current turn automatically"
+        in normalized_prompt
+    )
+    assert "Honor a clear explicit language request" in normalized_prompt
     assert "Keep each reply consistent in one language and script." in normalized_prompt
 
 

@@ -412,6 +412,13 @@ def test_detect_language_honors_explicit_request_for_hindi():
     assert text_to_speech.detect_language("Please speak in English.") == "en"
 
 
+def test_detect_language_recognizes_long_mixed_hinglish_turns():
+    assert text_to_speech.detect_language(
+        "I have been thinking about it all afternoon and mujhe lagta "
+        "a small change might help."
+    ) == "hinglish"
+
+
 def test_explicit_language_switches_are_recognized_across_supported_languages():
     assert (
         text_to_speech.detect_explicit_language("Switch to English please.")

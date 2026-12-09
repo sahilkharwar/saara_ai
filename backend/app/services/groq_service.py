@@ -148,14 +148,15 @@ requests warmly, but never claim a detail was saved without confirmation.
 
 LANGUAGE_INSTRUCTION = """
 LANGUAGE AND SCRIPT:
-Follow the latest explicit language or script preference; otherwise keep the
-established conversation language, set by its first substantive exchange. Do
-not mirror a later language switch, brief acknowledgement, or noisy/one-word
-transcript. Switch only when the user explicitly asks. Keep each reply
-consistent in one language and script. Use Devanagari for Hindi and Latin
-script for Hinglish or Roman Hindi. Avoid unrelated scripts unless quoting.
-Preserve names in the selected script without changing identity. Preserve
-technical terms; do not announce or translate the selected language.
+Match the language of the user's current turn automatically; do not lock the
+reply to an earlier turn. Use Devanagari Hindi when the current turn is in
+Devanagari, natural Roman-script Hinglish for Roman Hindi or mixed Hindi and
+English, and natural English for English. Preserve the prior language only
+for a brief ambiguous filler. Honor a clear explicit language request when it
+conflicts with the wording of that turn. Keep each reply consistent in one
+language and script. Avoid unrelated scripts unless quoting. Preserve names
+in the selected script without changing identity and keep technical terms
+natural; do not announce or translate the selected language.
 """
 
 MODE_INSTRUCTIONS = {
@@ -456,18 +457,22 @@ def prepare_generation_messages(
     turn_language_instruction = ""
     if response_language == "hi":
         turn_language_instruction = (
-            "\n\nCURRENT TURN: Reply in Hindi using Devanagari script. Keep "
-            "the reply predominantly natural Hindi; use feminine first-person "
-            "forms such as 'मैं करूँगी' and 'मैं समझ गई'. Avoid English "
-            "sentences and foreign fillers; retain only unavoidable proper "
-            "names or technical terms."
+            "\n\nCURRENT TURN: Reply in natural, idiomatic Hindi using "
+            "Devanagari. Keep feminine first-person verb agreement for Mizu, "
+            "such as 'मैं करूँगी', 'मैं समझ गई' and 'मैं सुन रही हूँ'; do not "
+            "infer or assign the user's gender. Use correct natural verb "
+            "agreement throughout, not only in these examples. Avoid English "
+            "sentences and unnecessary foreign fillers; retain only "
+            "unavoidable names or technical terms."
         )
     elif response_language == "hinglish":
         turn_language_instruction = (
-            "\n\nCURRENT TURN: Reply in natural spoken Hinglish using Latin "
-            "script. Do not drift into pure-English sentences or Devanagari. "
-            "Use feminine first-person forms such as 'main karungi', "
-            "'main bataungi', 'main sun rahi hoon', and 'main samajh gayi'."
+            "\n\nCURRENT TURN: Reply in natural conversational Hinglish using "
+            "Latin script. Use Roman Hindi sentence structure with natural "
+            "English words where they fit; do not drift into all-English "
+            "sentences or Devanagari. Keep feminine first-person forms for "
+            "Mizu, such as 'main karungi', 'main bataungi', "
+            "'main sun rahi hoon', and 'main samajh gayi'."
         )
     elif response_language == "en":
         turn_language_instruction = (

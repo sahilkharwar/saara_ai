@@ -93,7 +93,7 @@ def mock_stream_dependencies(monkeypatch):
     return captured
 
 
-def test_response_language_respects_latest_explicit_preference():
+def test_current_turn_language_overrides_older_explicit_preference():
     history = [
         {
             "role": "user",
@@ -150,7 +150,7 @@ def test_response_language_respects_latest_explicit_preference():
                 },
             ],
             "Okay, sounds good.",
-            "hi",
+            "en",
         ),
         (
             [
@@ -174,7 +174,7 @@ def test_response_language_respects_latest_explicit_preference():
                 {"role": "assistant", "content": "Main yahin hoon."},
             ],
             "Yes, that helps.",
-            "hinglish",
+            "en",
         ),
         (
             [
@@ -186,7 +186,7 @@ def test_response_language_respects_latest_explicit_preference():
         ),
     ],
 )
-def test_response_language_stays_locked_without_explicit_switch(
+def test_response_language_follows_current_turn_except_ambiguous_fillers(
     history,
     transcript,
     expected_language,
@@ -265,17 +265,22 @@ def test_first_turn_detects_hindi_and_hinglish(transcript, expected_language):
         ),
         (
             "Main aaj thoda pareshan hoon.",
-            "Yes, that sounds good.",
+            "Okay.",
             "hinglish",
         ),
         (
             "I have been feeling stressed about work lately.",
             "Haan.",
-            "en",
+            "hinglish",
+        ),
+        (
+            "Main aaj thoda pareshan hoon.",
+            "I'm feeling bahut anxious today.",
+            "hinglish",
         ),
     ],
 )
-def test_clear_language_shifts_switch_but_acknowledgements_do_not(
+def test_language_switches_automatically_on_current_turn(
     prior_message,
     transcript,
     expected_language,

@@ -30,15 +30,16 @@
 
 ## 2026-12-09 — Language detection and switching
 
-- Detect Devanagari Hindi and Roman-script Hinglish from the first text message or voice transcript so the initial Groq response and TTS use the detected language.
-- Track the latest clear user-language signal and permit clear shifts between English, Hinglish, and Hindi. Keep the existing language through tiny acknowledgements or ambiguous fillers.
-- Maintain the language-specific rules: English-only responses, Roman-script conversational Hinglish, Devanagari Hindi, and feminine first-person forms in Hindi/Hinglish.
-- Added coverage for first-turn detection, text response language, and mid-chat switching; verified with the backend suite and frontend build. These automated checks do not represent a live provider latency benchmark.
+- Detect the current turn's language independently for every text message or voice transcript; no additional model call is made. Devanagari selects Hindi, Roman Hindi/mixed cues select Hinglish, and English selects English, regardless of earlier-turn language preferences.
+- Keep the prior response language only for a brief generic filler. Ensure Hindi prompts request idiomatic Devanagari and feminine first-person agreement; Hinglish prompts request natural conversational Roman script rather than all-English fallback.
+- Added coverage for long mixed Hinglish detection, automatic language switching, text response language, and prior-language retention only for ambiguous fillers.
+- Automated tests do not represent a live provider latency benchmark.
+- Validation: `python -m pytest tests -q` — **198 passed**, two dependency deprecation warnings; `npm run build` — passed; scoped Ruff checks passed.
 
 ## Completed and verified
 
 - Fixed WAV validation to verify the RIFF/WAVE signature and added regression tests. Direct Edge TTS output was verified as a valid WAV; transient provider failures can still occur, and text responses are preserved when synthesis fails.
-- Improved language adherence: the latest explicit language request is carried through conversation history, and the same selected English/Hindi/Hinglish language is sent to Groq and every TTS segment. Edge TTS voices are locale-locked, so a failed Hindi voice no longer falls back to English (or vice versa).
+- Language adherence: explicit language requests and the selected English/Hindi/Hinglish language are passed to Groq and every TTS segment; Edge TTS voices remain locale-locked. Per-turn automatic language selection now supersedes the earlier conversation-wide explicit-only language lock.
 - Reduced live voice delay by sending the provider's MP3 directly over WebSocket and skipping per-segment FFmpeg WAV conversion. REST voice routes keep their WAV contract. General turns also omit the large Eternia product guide unless page context or an explicit Eternia feature reference makes it relevant; the voice output cap is 112 tokens.
 - Replaced the per-conversation one-hour cutoff with a cumulative four-hour daily voice quota per user (UTC), shared across conversations. Backend usage intervals are persisted for WebSocket sessions and REST voice processing, overlapping intervals are counted once, and active intervals are heartbeated and closed on disconnect/completion.
 - Enforced quota checks at live voice authentication, before live turns, at voice-ticket creation, and on REST voice routes. The dashboard fetches backend quota status, disables Speak on exhaustion, and shows a “4-hour daily chat limit” message. The visible countdown and frontend countdown timer are removed.

@@ -28,7 +28,6 @@ from app.services.memory_service import memory_service
 from app.services.safety_service import get_safety_response
 from app.services.speech_to_text import transcribe_audio
 from app.services.text_to_speech import (
-    HINGLISH_INDICATORS,
     detect_explicit_language,
     detect_language,
     generate_speech,
@@ -37,25 +36,21 @@ from app.services.voice_context_cache import voice_context_cache
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
-_HINGLISH_SWITCH_INDICATORS = {
-    "aap",
-    "aapko",
-    "aaj",
-    "abhi",
-    "chahiye",
-    "kaise",
-    "kya",
-    "mujhe",
-    "mera",
-    "meri",
-    "namaskar",
-    "namaste",
-    "nahi",
-    "nahin",
-    "pasand",
-    "raha",
-    "rahi",
-    "tumhe",
+_AMBIGUOUS_LANGUAGE_FILLERS = {
+    "hmm",
+    "hm",
+    "mm",
+    "uh",
+    "um",
+    "uhh",
+    "okay",
+    "ok",
+    "yes",
+    "yeah",
+    "yep",
+    "no",
+    "hi",
+    "hello",
 }
 
 
@@ -97,67 +92,49 @@ def resolve_response_language(
     transcript: str,
     conversation_history: list[dict[str, str]] | None = None,
 ) -> str:
-    """Follow clear user language changes while ignoring brief acknowledgements."""
+    """Detect the current turn language, preserving context only for fillers."""
     explicit_language = detect_explicit_language(transcript)
     if explicit_language:
         return explicit_language
 
-    history = conversation_history or []
-    prior_language = None
-    prior_user_messages = [
-        message for message in history if message.get("role") == "user"
-    ]
-    if (
-        prior_user_messages
-        and prior_user_messages[-1].get("content") == transcript
-    ):
-        prior_user_messages.pop()
+    if _is_ambiguous_language_filler(transcript):
+        prior_language = _get_prior_user_language(
+            transcript,
+            conversation_history or [],
+        )
+        if prior_language:
+            return prior_language
+    return detect_language(transcript)
 
-    for message in prior_user_messages:
+
+def _is_ambiguous_language_filler(text: str) -> bool:
+    words = re.findall(r"[a-z]+", text.lower())
+    return bool(words) and all(
+        word in _AMBIGUOUS_LANGUAGE_FILLERS for word in words
+    )
+
+
+def _get_prior_user_language(
+    current_turn: str,
+    conversation_history: list[dict[str, str]],
+) -> str | None:
+    user_messages = [
+        message for message in conversation_history
+        if message.get("role") == "user"
+    ]
+    if user_messages and user_messages[-1].get("content") == current_turn:
+        user_messages.pop()
+
+    for message in reversed(user_messages):
         content = message.get("content")
-        if not isinstance(content, str):
+        if not isinstance(content, str) or not content.strip():
             continue
         explicit_language = detect_explicit_language(content)
         if explicit_language:
-            prior_language = explicit_language
-        else:
-            detected_language = detect_language(content)
-            if _has_clear_language_signal(content, detected_language):
-                prior_language = detected_language
-
-    if prior_language is None:
-        return detect_language(transcript)
-
-    detected_language = detect_language(transcript)
-    if (
-        detected_language != prior_language
-        and _has_clear_language_signal(transcript, detected_language)
-    ):
-        return detected_language
-    return prior_language
-
-
-def _has_clear_language_signal(text: str, language: str) -> bool:
-    words = re.findall(r"[A-Za-z]+|[\u0900-\u097F]+", text.lower())
-    if language == "hi":
-        hindi_words = re.findall(r"[\u0900-\u097F]+", text)
-        return len(hindi_words) >= 2 or any(len(word) >= 4 for word in hindi_words)
-
-    if language == "hinglish":
-        roman_words = set(re.findall(r"[a-z]+", text.lower()))
-        indicator_count = len(roman_words.intersection(HINGLISH_INDICATORS))
-        letter_count = sum(len(word) for word in words)
-        return indicator_count >= 2 or (
-            len(roman_words.intersection(_HINGLISH_SWITCH_INDICATORS)) == 1
-            and len(words) >= 2
-            and letter_count >= 8
-        )
-
-    if language == "en":
-        letter_count = sum(len(word) for word in words)
-        return len(words) >= 5 and letter_count >= 16
-
-    return False
+            return explicit_language
+        if not _is_ambiguous_language_filler(content):
+            return detect_language(content)
+    return None
 
 
 async def get_voice_memory_context(user_id: str | None) -> str:

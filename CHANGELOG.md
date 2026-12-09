@@ -7,7 +7,7 @@
 **Current product name:** Mizu
 **Host platform:** Eternia  
 **Current development phase:** Voice-pipeline release hardening and main Eternia integration handoff
-**Current delivery status:** Provider-locked Cartesia TTS, opt-in Edge fallback, strict conversation language locking, intentional-speech barge-in gating, consented background memory saving, WebSocket origin checks, integration documentation, quota enforcement, and resilient session cleanup are present in code. Full browser acceptance and host SSO/token exchange remain pending; see the verification record below.
+**Current delivery status:** Provider-locked Cartesia TTS, opt-in Edge fallback, per-turn English/Hinglish/Hindi detection, intentional-speech barge-in gating, consented background memory saving, WebSocket origin checks, integration documentation, quota enforcement, and resilient session cleanup are present in code. Full browser acceptance and host SSO/token exchange remain pending; see the verification record below.
 
 > **Record-keeping rule:** This log distinguishes implementation, automated test evidence, manual runtime observations, hypotheses and pending work. A passing unit test is not evidence that a live browser voice session works. This is a reconstructed cumulative project log from the supplied Version 1.2 change log, the subsequent 5 November records and confirmed conversation results. It is not a Git commit history or a byte-for-byte inventory of every change ever made.
 
@@ -18,19 +18,19 @@
 ### Added / changed
 
 - **Lower live-voice pause latency:** Stream on comma/clause boundaries or a five-word budget, with two bounded Cartesia TTS workers synthesizing ahead while audio is emitted in order. Reduce automatic silence endpointing from 850 ms to 700 ms; persistent Groq and Cartesia clients and post-delivery background memory extraction are retained. Log `endpoint_ms`, `stt_ms`, `llm_ttft_ms`, `tts_first_chunk_ms`, and `inter_chunk_gap_ms`.
-- **Hindi/Hinglish detection and switching:** Detect Devanagari Hindi and Roman-script Hinglish on the first text or transcribed voice turn. Follow clear shifts between English, Hinglish and Hindi while ignoring brief ambiguous acknowledgements; pass the selected language to the immediate reply and TTS.
+- **Per-turn language detection:** Detect Devanagari Hindi, Roman Hindi/Hinglish cues (including mixed-language turns), or English from each current text/transcribed turn without an extra model/API call. Only brief ambiguous fillers retain the prior response language. Prompt rules require idiomatic Hindi with feminine first-person agreement and conversational Roman-script Hinglish.
 - **Mizu product rename:** Updated active UI copy, prompts, logs, service labels, documentation, tests, and internal state identifiers. Kept existing API routes, environment variable names, Eternia `SAARA_*` postMessage contract, and the `saara_onboarding_*` local-storage key compatible.
 - **Strict answer scope:** Mizu answers only about the user's feelings, routines, personal/social life and consented memories; mental wellbeing and coping; or Eternia features and progress. Other requests receive a short redirect in the active language. Diagnosis/prescribing are prohibited, and expanded English/Roman-Hindi/Devanagari self-harm phrases select a localized safe-support path.
-- **Language lock:** Text and voice turns use the same `en` / `hinglish` / `hi` selection. Hinglish stays Roman-script and feminine first-person grammar is kept in Hindi/Hinglish.
+- **Language and phrasing:** Text and voice turns use the detected current-turn `en` / `hinglish` / `hi` selection. Hinglish stays Roman-script; Hindi prompts require natural grammar and feminine first-person agreement for Mizu.
 - **Lower prompt/context cost:** The assistant now selects only relevant Eternia guide sections. For the same synthetic Hinglish Peer Connect request and history, prompt plus context fell from **14,038 to 5,911 characters (57.9%)**. History caps changed from 6 × 600 to 4 × 420 characters; memory context from 900 to 600; identity context from 120 to 80. The voice cap remains 112 tokens with `reasoning_effort="none"`; reusable Groq/Cartesia clients remain in place.
 - **Earlier speech and diagnostics:** Streamed voice queues speech on short clause boundaries or a five-word budget. Logs include prompt character counts and first-token, first-text, first-audio, queue, synthesis, and total-turn timings without recording prompt contents.
 - **Selective background memory:** With consent active, extraction automatically saves only durable user preferences, personal details, relationships and meaningful events. It skips noise/trivia and disallowed categories, deduplicates candidates, rechecks consent before persistence, and does not delay the response.
 
 ### Verification
 
-- Voice streaming tests cover clause/word-budget flushing, audio delivery before model-stream completion, ordered output during concurrent TTS synthesis, and the new stage metrics. Full validation for this update: `python -m pytest tests -q` — **196 passed**, two dependency deprecation warnings; `npm run build` — passed.
+- Voice streaming tests cover clause/word-budget flushing, audio delivery before model-stream completion, ordered output during concurrent TTS synthesis, and the new stage metrics. Latest full validation, including per-turn language detection: `python -m pytest tests -q` — **198 passed**, two dependency deprecation warnings; `npm run build` — passed.
 - A live Groq/Cartesia before/after latency benchmark was not run; the 57.9% figure is a repeatable prompt-size comparison, not a latency claim. Runtime logs now expose the stages needed for a comparable live measurement.
-- Backend: `python -m pytest tests -q` — **181 passed**, two dependency deprecation warnings.
+- Initial scope/memory update validation: `python -m pytest tests -q` — **181 passed**, two dependency deprecation warnings.
 - Frontend: `npm run build` — passed; Vite reports the existing `__dirname` configuration warning.
 - Scoped Ruff `E`/`F`/`I` checks on changed backend modules/tests — passed.
 

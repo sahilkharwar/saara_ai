@@ -104,10 +104,16 @@ HINGLISH_INDICATORS = {
     "haan", "han", "ji", "namaskar", "namaste",
     "hai", "hain", "ho", "hona", "hoon", "hun", "kaisa", "kaisi",
     "kaise", "kar", "karna", "karo", "karu", "kya", "kyun", "main",
-    "matlab", "mera", "mere", "meri", "mujhe", "nahi", "nahin",
+    "matlab", "mera", "mere", "meri", "mujhe", "mujhse", "nahi", "nahin",
     "pasand", "raha", "rahe", "rahi", "samajh", "sahi", "sunao",
-    "suno", "theek", "tum", "tumhara", "tumhari", "tumhe", "yaar",
+    "suno", "theek", "thoda", "tum", "tumhara", "tumhari", "tumhe", "yaar",
     "yeh", "ye", "woh",
+}
+HINGLISH_STRONG_INDICATORS = {
+    "aap", "aapka", "aapki", "aapko", "bahut", "bohot", "chahiye",
+    "kyunki", "lagta", "lagti", "mera", "mere", "meri", "mujhe",
+    "mujhse", "nahi", "nahin", "pasand", "raha", "rahi", "thoda",
+    "tumhara", "tumhari", "tumhe", "yaar",
 }
 
 
@@ -173,10 +179,10 @@ def detect_language(text: str) -> str:
         return "hi"
 
     words = set(re.findall(r"[a-zA-Z]+", text.lower()))
-    matches = len(words.intersection(HINGLISH_INDICATORS))
-    if matches >= 2:
+    matches = words.intersection(HINGLISH_INDICATORS)
+    if len(matches) >= 2 or words.intersection(HINGLISH_STRONG_INDICATORS):
         return "hinglish"
-    if matches == 1 and len(words) <= 10:
+    if len(matches) == 1 and len(words) <= 10:
         return "hinglish"
     return "en"
 

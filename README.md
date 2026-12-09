@@ -8,7 +8,7 @@ This README describes the implementation currently in this repository. In partic
 
 - Captures browser microphone audio and transcribes it with Groq Whisper (`whisper-large-v3-turbo`).
 - Streams a concise response from Groq using `qwen/qwen3.8-27b` by default, with `reasoning_effort="none"` for Qwen 3 models.
-- Locks English (`en`), natural Roman-script Hinglish (`hinglish`), or Devanagari Hindi (`hi`) across text and voice turns. A language changes only on an explicit request; Hindi/Hinglish first-person forms stay feminine.
+- Detects English (`en`), natural Roman-script Hinglish (`hinglish`), or Devanagari Hindi (`hi`) from each current text or voice turn. Only brief ambiguous fillers retain the prior response language; clear English/Hinglish/Hindi shifts are automatic. Hindi/Hinglish replies use feminine first-person forms for Mizu.
 - Limits answers to the user's personal/social life and routines, mental wellbeing and coping, or Eternia features and progress. Other requests receive a brief active-language redirect; the assistant does not diagnose or prescribe, and crisis disclosures receive safe support.
 - Synthesizes speech with the configured Cartesia model and language-specific voice IDs. The optional Edge TTS fallback is disabled unless explicitly enabled.
 - Sends transcript, independently playable MP3 speech chunks, response metadata, quota state, and errors over a live WebSocket.

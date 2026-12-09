@@ -8,7 +8,7 @@ from app.schemas.conversation import MessageCreate
 
 
 @pytest.mark.anyio
-async def test_text_conversation_keeps_established_hinglish(monkeypatch):
+async def test_text_conversation_uses_current_turn_language(monkeypatch):
     user_message = {
         "id": "message-1",
         "role": "user",
@@ -60,7 +60,7 @@ async def test_text_conversation_keeps_established_hinglish(monkeypatch):
 
     conversation.generate_reply.assert_awaited_once()
     assert conversation.generate_reply.await_args.kwargs["response_language"] == (
-        "hinglish"
+        "en"
     )
     assert conversation.generate_reply.await_args.kwargs["mode"] == (
         ConversationMode.LISTEN
