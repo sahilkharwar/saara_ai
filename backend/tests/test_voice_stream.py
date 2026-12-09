@@ -1,4 +1,5 @@
 
+import asyncio
 import logging
 
 import pytest
@@ -20,8 +21,17 @@ def test_extract_ready_speech_flushes_at_early_word_threshold():
         "I have been feeling a little overwhelmed lately"
     )
 
-    assert ready_text == "I have been feeling a little overwhelmed"
-    assert remainder == "lately"
+    assert ready_text == "I have been feeling a little"
+    assert remainder == "overwhelmed lately"
+
+
+def test_extract_ready_speech_waits_for_a_complete_word_boundary():
+    ready_text, remainder = voice_service._extract_ready_speech(
+        "We can take one small"
+    )
+
+    assert ready_text is None
+    assert remainder == "We can take one small"
 
 
 @pytest.fixture
@@ -341,14 +351,112 @@ async def test_stream_voice_turn_logs_stage_timings(
         "stage=identity_context_lookup",
         "stage=acoustic_analysis",
         "stage=pre_llm_ready",
+        "stt_ms=",
+        "llm_ttft_ms=",
         "time_to_first_text_ms=",
         "stage=enqueue_duration",
         "stage=segment_wait",
         "stage=tts_chunk_synthesis",
+        "tts_first_chunk_ms=",
         "time_to_first_tts_audio_ms=",
+        "inter_chunk_gap_ms=",
         "progressive voice turn finished: duration_ms=",
     ):
         assert metric in caplog.text
+
+
+@pytest.mark.anyio
+async def test_tts_segments_synthesize_ahead_but_emit_in_order(
+    mock_stream_dependencies,
+    monkeypatch,
+):
+    second_segment_started = asyncio.Event()
+    generated_segments = []
+
+    async def fake_reply_stream(**kwargs):
+        yield "One two three four five. "
+        yield "Second phrase is ready now."
+
+    async def overlapping_generate_speech(
+        text,
+        language=None,
+        output_format="wav",
+    ):
+        generated_segments.append(text)
+        if text.startswith("One"):
+            await asyncio.wait_for(second_segment_started.wait(), timeout=1)
+            return b"first-audio"
+        second_segment_started.set()
+        return b"second-audio"
+
+    monkeypatch.setattr(
+        voice_service,
+        "generate_reply_stream",
+        fake_reply_stream,
+    )
+    monkeypatch.setattr(
+        voice_service,
+        "generate_speech",
+        overlapping_generate_speech,
+    )
+
+    events = [
+        event
+        async for event in voice_service.stream_voice_turn(
+            audio_data=b"fake-input-audio",
+            filename="test.wav",
+            content_type="audio/wav",
+        )
+    ]
+    audio_events = [event for event in events if event["type"] == "audio"]
+
+    assert generated_segments == ["One two three four five.", "Second phrase is ready now."]
+    assert [event["audio"] for event in audio_events] == [
+        b"first-audio",
+        b"second-audio",
+    ]
+
+
+@pytest.mark.anyio
+async def test_clause_audio_is_emitted_before_reply_stream_finishes(
+    mock_stream_dependencies,
+    monkeypatch,
+):
+    first_audio_emitted = asyncio.Event()
+    synthesized_text = []
+
+    async def gated_reply_stream(**kwargs):
+        yield "I hear you, "
+        await asyncio.wait_for(first_audio_emitted.wait(), timeout=1)
+        yield "and I am listening."
+
+    async def fake_speech(text, language=None, output_format="wav"):
+        synthesized_text.append(text)
+        return b"clause-audio"
+
+    monkeypatch.setattr(
+        voice_service,
+        "generate_reply_stream",
+        gated_reply_stream,
+    )
+    monkeypatch.setattr(
+        voice_service,
+        "generate_speech",
+        fake_speech,
+    )
+
+    events = []
+    async for event in voice_service.stream_voice_turn(
+        audio_data=b"fake-input-audio",
+        filename="test.wav",
+        content_type="audio/wav",
+    ):
+        events.append(event)
+        if event["type"] == "audio":
+            first_audio_emitted.set()
+
+    assert synthesized_text[0] == "I hear you,"
+    assert events[-1]["reply"] == "I hear you, and I am listening."
 
 
 @pytest.mark.anyio

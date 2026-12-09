@@ -74,6 +74,25 @@ async def _measure_voice_stage(
         )
 
 
+async def _measure_transcription(
+    audio_data: bytes,
+    filename: str,
+    content_type: str,
+) -> str:
+    started = time.perf_counter()
+    try:
+        return await transcribe_audio(
+            audio_data=audio_data,
+            filename=filename,
+            content_type=content_type,
+        )
+    finally:
+        logger.info(
+            "Mizu voice stt_ms=%.2f",
+            (time.perf_counter() - started) * 1000,
+        )
+
+
 def resolve_response_language(
     transcript: str,
     conversation_history: list[dict[str, str]] | None = None,
@@ -246,6 +265,10 @@ MAX_TTS_CHUNK_LENGTH = 220
 MAX_RESPONSE_TEXT_LENGTH = 5000
 
 MAX_TTS_CHUNKS = 25
+_TTS_WORD_BUDGET = 5
+_TTS_CONTINUATION_WORDS = {
+    "a", "an", "and", "at", "but", "for", "in", "of", "on", "or", "the", "to", "with",
+}
 
 MAX_COMBINED_AUDIO_BYTES = 50 * 1024 * 1024
 
@@ -596,10 +619,10 @@ async def process_voice_turn(
         # 1. Speech recognition
         stage_started = time.perf_counter()
         try:
-            transcript = await transcribe_audio(
-                audio_data=audio_data,
-                filename=filename,
-                content_type=content_type,
+            transcript = await _measure_transcription(
+                audio_data,
+                filename,
+                content_type,
             )
         finally:
             logger.info(
@@ -716,18 +739,27 @@ def _extract_ready_speech(
         if len(ready_text) >= 6:
             remaining = buffer[match.end():]
             return ready_text, remaining
-    if len(buffer) >= 24:
-        for match in re.finditer(r"(?<=[,;:])\s+", buffer):
-            ready_text = buffer[:match.start() + 1].strip()
-            if len(ready_text) >= 18 and len(ready_text.split()) >= 3:
-                remaining = buffer[match.end():]
-                return ready_text, remaining
-    if len(buffer) >= 28:
-        split_at = buffer.rfind(" ")
-        if split_at > 0:
-            ready_text = buffer[:split_at].strip()
-            if len(ready_text.split()) >= 5:
-                return ready_text, buffer[split_at + 1:]
+    for match in re.finditer(r"(?<=[,;:])\s+", buffer):
+        ready_text = buffer[:match.start() + 1].strip()
+        if len(ready_text.split()) >= 3 and len(ready_text) >= 8:
+            remaining = buffer[match.end():]
+            return ready_text, remaining
+    word_spans = list(re.finditer(r"\S+", buffer))
+    if (
+        len(word_spans) >= _TTS_WORD_BUDGET
+        and not re.search(r"[.!?\u0964]\s*$", buffer)
+    ):
+        budget_index = _TTS_WORD_BUDGET - 1
+        if (
+            word_spans[budget_index].group().lower()
+            in _TTS_CONTINUATION_WORDS
+        ):
+            budget_index += 1
+        if budget_index >= len(word_spans):
+            return None, buffer
+        split_at = word_spans[budget_index].end()
+        if split_at < len(buffer) and buffer[split_at].isspace():
+            return buffer[:split_at].strip(), buffer[split_at:].lstrip()
     if len(buffer) > MAX_TTS_CHUNK_LENGTH:
         split_at = buffer.rfind(
             " ",
@@ -763,6 +795,7 @@ async def stream_voice_turn(
     if not audio_data:
         raise ValueError("Incoming audio is empty.")
     producer_task: asyncio.Task | None = None
+    tts_worker_tasks: list[asyncio.Task] = []
     try:
         # 1. Run Whisper transcription alongside memory, identity & acoustic lookups.
         stage_started = time.perf_counter()
@@ -770,10 +803,10 @@ async def stream_voice_turn(
             await asyncio.gather(
                 _measure_voice_stage(
                     "transcription",
-                    transcribe_audio(
-                        audio_data=audio_data,
-                        filename=filename,
-                        content_type=content_type,
+                    _measure_transcription(
+                        audio_data,
+                        filename,
+                        content_type,
                     ),
                 ),
                 _measure_voice_stage(
@@ -831,6 +864,7 @@ async def stream_voice_turn(
         failed_tts_chunks = 0
         first_text_logged = False
         first_audio_logged = False
+        last_audio_emitted_at: float | None = None
         response_chars = 0
         async def synthesize_and_emit(text: str) -> AsyncIterator[dict]:
             """
@@ -841,6 +875,7 @@ async def stream_voice_turn(
             nonlocal sequence, attempted_chunks
             nonlocal total_audio_bytes, failed_tts_chunks
             nonlocal first_audio_logged
+            nonlocal last_audio_emitted_at
             if not _has_speakable_content(text):
                 logger.debug(
                     "Skipping non-speakable TTS segment. characters=%d",
@@ -889,9 +924,21 @@ async def stream_voice_turn(
                 if not first_audio_logged:
                     first_audio_logged = True
                     logger.info(
+                        "Mizu voice tts_first_chunk_ms=%.2f",
+                        (time.perf_counter() - total_started) * 1000,
+                    )
+                    logger.info(
                         "Mizu time_to_first_tts_audio_ms=%.2f",
                         (time.perf_counter() - total_started) * 1000,
                     )
+                emitted_at = time.perf_counter()
+                if last_audio_emitted_at is not None:
+                    logger.info(
+                        "Mizu voice inter_chunk_gap_ms=%.2f chunk=%d",
+                        (emitted_at - last_audio_emitted_at) * 1000,
+                        sequence,
+                    )
+                last_audio_emitted_at = emitted_at
                 logger.info(
                     "Mizu voice stage completed: "
                     "stage=tts_chunk_synthesis segment=%d duration_ms=%.2f",
@@ -913,17 +960,28 @@ async def stream_voice_turn(
                 "audio_failures": failed_tts_chunks,
             }
             return
-        # 4. Concurrent Groq -> bounded text queue -> sequential TTS.
-        # A small queue overlaps model generation and speech synthesis while
-        # applying backpressure so audio generation cannot grow unbounded.
-        speech_queue: asyncio.Queue[tuple[str, float] | None] = asyncio.Queue(
-            maxsize=2
-        )
+        # 4. Concurrent Groq -> bounded text queue -> ordered TTS workers.
+        # Two workers let the next segment synthesize while the current audio
+        # is being delivered, without changing playback order.
+        worker_count = 2
+        speech_queue: asyncio.Queue[
+            tuple[int, str, float] | None
+        ] = asyncio.Queue(maxsize=worker_count)
+        completed_queue: asyncio.Queue[
+            tuple[int, float, list[tuple[int, bytes, float]], int, Exception | None]
+            | None
+        ] = asyncio.Queue(maxsize=worker_count)
         producer_errors: list[Exception] = []
+        segment_errors: list[Exception] = []
+        segment_count = 0
 
         async def queue_speech_segment(text: str) -> None:
+            nonlocal segment_count
             enqueue_started = time.perf_counter()
-            await speech_queue.put((text, time.perf_counter()))
+            await speech_queue.put(
+                (segment_count, text, time.perf_counter())
+            )
+            segment_count += 1
             logger.info(
                 "Mizu TTS queue event: stage=enqueue_duration "
                 "duration_ms=%.2f queue_depth=%d",
@@ -931,9 +989,72 @@ async def stream_voice_turn(
                 speech_queue.qsize(),
             )
 
+        async def synthesize_queued_segments() -> None:
+            nonlocal attempted_chunks
+            while True:
+                queued_segment = await speech_queue.get()
+                if queued_segment is None:
+                    await completed_queue.put(None)
+                    return
+
+                segment_index, segment_text, queued_at = queued_segment
+                logger.info(
+                    "Mizu TTS queue event: stage=segment_wait "
+                    "duration_ms=%.2f queue_depth=%d",
+                    (time.perf_counter() - queued_at) * 1000,
+                    speech_queue.qsize(),
+                )
+                audio_chunks: list[tuple[int, bytes, float]] = []
+                segment_failures = 0
+                segment_error = None
+                try:
+                    for chunk in split_text_for_speech(segment_text):
+                        attempted_chunks += 1
+                        if attempted_chunks > MAX_TTS_CHUNKS:
+                            raise ValueError(
+                                "Response exceeds the maximum TTS chunk count."
+                            )
+                        chunk_number = attempted_chunks
+                        chunk_started = time.perf_counter()
+                        try:
+                            audio = await generate_speech_with_retry(
+                                chunk,
+                                segment_number=chunk_number,
+                                language=response_language,
+                                output_format=audio_output_format,
+                            )
+                        except Exception:
+                            segment_failures += 1
+                            log_fields = _speech_text_log_fields(chunk)
+                            logger.exception(
+                                "Mizu TTS segment failed after retry policy; "
+                                "preserving text response. segment=%d "
+                                "characters=%d text_sha256=%s",
+                                chunk_number,
+                                log_fields["characters"],
+                                log_fields["sha256"],
+                            )
+                            continue
+                        audio_chunks.append((
+                            chunk_number,
+                            audio,
+                            (time.perf_counter() - chunk_started) * 1000,
+                        ))
+                except Exception as error:
+                    segment_error = error
+
+                await completed_queue.put((
+                    segment_index,
+                    queued_at,
+                    audio_chunks,
+                    segment_failures,
+                    segment_error,
+                ))
+
         async def produce_speech_segments() -> None:
             nonlocal speech_buffer, response_chars, first_text_logged
             try:
+                llm_started = time.perf_counter()
                 async for token in generate_reply_stream(
                     conversation_history=history,
                     mode=selected_mode,
@@ -947,6 +1068,10 @@ async def stream_voice_turn(
                         continue
                     if not first_text_logged:
                         first_text_logged = True
+                        logger.info(
+                            "Mizu voice llm_ttft_ms=%.2f",
+                            (time.perf_counter() - llm_started) * 1000,
+                        )
                         logger.info(
                             "Mizu time_to_first_text_ms=%.2f",
                             (time.perf_counter() - total_started) * 1000,
@@ -986,27 +1111,98 @@ async def stream_voice_turn(
             except Exception as exc:
                 producer_errors.append(exc)
             finally:
-                # Consumer is always responsible for draining this sentinel.
-                await speech_queue.put(None)
+                for _ in range(worker_count):
+                    await speech_queue.put(None)
+
+        tts_worker_tasks = [
+            asyncio.create_task(
+                synthesize_queued_segments(),
+                name=f"mizu-tts-worker-{index + 1}",
+            )
+            for index in range(worker_count)
+        ]
         producer_task = asyncio.create_task(
             produce_speech_segments(),
             name="mizu-groq-speech-producer",
         )
-        while True:
-            queued_segment = await speech_queue.get()
-            if queued_segment is None:
-                break
-            segment_text, queued_at = queued_segment
-            logger.info(
-                "Mizu TTS queue event: stage=segment_wait "
-                "duration_ms=%.2f queue_depth=%d",
-                (time.perf_counter() - queued_at) * 1000,
-                speech_queue.qsize(),
+        pending_segments: dict[
+            int,
+            tuple[list[tuple[int, bytes, float]], int, Exception | None],
+        ] = {}
+        next_segment = 0
+        finished_workers = 0
+        while finished_workers < worker_count:
+            completed_segment = await completed_queue.get()
+            if completed_segment is None:
+                finished_workers += 1
+                continue
+            (
+                segment_index,
+                _queued_at,
+                audio_chunks,
+                segment_failures,
+                segment_error,
+            ) = completed_segment
+            pending_segments[segment_index] = (
+                audio_chunks,
+                segment_failures,
+                segment_error,
             )
-            async for event in synthesize_and_emit(segment_text):
-                yield event
+
+            while next_segment in pending_segments:
+                chunks, failures, error = pending_segments.pop(next_segment)
+                next_segment += 1
+                failed_tts_chunks += failures
+                if error is not None:
+                    segment_errors.append(error)
+                    continue
+                for chunk_number, audio, chunk_ms in chunks:
+                    if total_audio_bytes + len(audio) > MAX_COMBINED_AUDIO_BYTES:
+                        raise ValueError(
+                            "Generated audio exceeds the permitted size."
+                        )
+                    total_audio_bytes += len(audio)
+                    event = {
+                        "type": "audio",
+                        "sequence": sequence,
+                        "audio": audio,
+                    }
+                    sequence += 1
+                    if not first_audio_logged:
+                        first_audio_logged = True
+                        first_audio_ms = (
+                            time.perf_counter() - total_started
+                        ) * 1000
+                        logger.info(
+                            "Mizu voice tts_first_chunk_ms=%.2f",
+                            first_audio_ms,
+                        )
+                        logger.info(
+                            "Mizu time_to_first_tts_audio_ms=%.2f",
+                            first_audio_ms,
+                        )
+                    emitted_at = time.perf_counter()
+                    if last_audio_emitted_at is not None:
+                        logger.info(
+                            "Mizu voice inter_chunk_gap_ms=%.2f chunk=%d",
+                            (emitted_at - last_audio_emitted_at) * 1000,
+                            sequence,
+                        )
+                    last_audio_emitted_at = emitted_at
+                    logger.info(
+                        "Mizu voice stage completed: "
+                        "stage=tts_chunk_synthesis segment=%d "
+                        "duration_ms=%.2f",
+                        chunk_number,
+                        chunk_ms,
+                    )
+                    yield event
         await producer_task
         producer_task = None
+        await asyncio.gather(*tts_worker_tasks)
+        tts_worker_tasks.clear()
+        if segment_errors:
+            raise segment_errors[0]
         if producer_errors:
             raise producer_errors[0]
         reply = "".join(response_parts).strip()
@@ -1043,6 +1239,14 @@ async def stream_voice_turn(
             producer_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await producer_task
+        for worker_task in tts_worker_tasks:
+            if not worker_task.done():
+                worker_task.cancel()
+        if tts_worker_tasks:
+            await asyncio.gather(
+                *tts_worker_tasks,
+                return_exceptions=True,
+            )
         logger.info(
             "Mizu progressive voice turn finished: duration_ms=%.2f",
             (time.perf_counter() - total_started) * 1000,

@@ -32,7 +32,7 @@ const AUDIO_TYPES = [
 const MAX_AUDIO_SIZE_BYTES = 15 * 1024 * 1024;
 const SPEECH_THRESHOLD = 0.025;
 const BARGE_IN_RMS_THRESHOLD = 0.04;
-const SPEECH_END_SILENCE_MS = 850;
+const SPEECH_END_SILENCE_MS = 700;
 const BARGE_IN_SUSTAINED_SPEECH_MS = 600;
 const BARGE_IN_PAUSE_TOLERANCE_MS = 120;
 const DAILY_VOICE_LIMIT_MESSAGE =
@@ -759,10 +759,15 @@ export default function CompanionDashboard() {
             now - silenceStartRef.current >= SPEECH_END_SILENCE_MS
           ) {
             const recorder = recorderRef.current;
+            const endpointMs = now - silenceStartRef.current;
 
             silenceStartRef.current = null;
 
             if (recorder?.state === "recording") {
+              console.info(
+                `Mizu voice endpoint_ms=${endpointMs.toFixed(2)} ` +
+                  `silence_threshold_ms=${SPEECH_END_SILENCE_MS}`,
+              );
               setMizuState("thinking");
               recorder.stop();
             }
@@ -953,10 +958,18 @@ export default function CompanionDashboard() {
       source.buffer = audioBuffer;
       source.connect(playbackAnalyserRef.current ?? context.destination);
 
+      const previousAudioEnd = playbackNextTimeRef.current;
       const startAt = Math.max(
         context.currentTime + 0.01,
-        playbackNextTimeRef.current,
+        previousAudioEnd,
       );
+      if (previousAudioEnd > 0) {
+        console.info(
+          `Mizu voice client inter_chunk_gap_ms=${(
+            Math.max(0, startAt - previousAudioEnd) * 1000
+          ).toFixed(2)}`,
+        );
+      }
 
       playbackNextTimeRef.current = startAt + audioBuffer.duration;
       playbackPendingRef.current += 1;
@@ -1219,10 +1232,18 @@ export default function CompanionDashboard() {
                 source.connect(
                   playbackAnalyserRef.current ?? context.destination,
                 );
+                const previousAudioEnd = playbackNextTimeRef.current;
                 const startAt = Math.max(
                   context.currentTime + 0.01,
-                  playbackNextTimeRef.current,
+                  previousAudioEnd,
                 );
+                if (previousAudioEnd > 0) {
+                  console.info(
+                    `Mizu voice client inter_chunk_gap_ms=${(
+                      Math.max(0, startAt - previousAudioEnd) * 1000
+                    ).toFixed(2)}`,
+                  );
+                }
                 playbackNextTimeRef.current = startAt + audioBuffer.duration;
                 playbackPendingRef.current += 1;
                 playbackSourcesRef.current.add(source);

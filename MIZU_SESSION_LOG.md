@@ -9,7 +9,7 @@
 - Applied the same sticky `en` / `hinglish` / `hi` language selection in text and voice; localized the deterministic crisis response and kept Hinglish Roman-script/feminine first-person phrasing.
 - Language selection now prioritizes the current turn, tracks the latest clear user-language signal, recognizes common Roman Hindi greetings, and ignores short acknowledgements when considering a switch. Added text-route, first-turn, and mid-chat switching tests.
 - Reduced prompt history to four messages of at most 420 characters each, memory context to 600 characters, and identity context to 80 characters. Eternia product context now includes only relevant sections. In a reproducible synthetic Peer Connect/Hinglish comparison, total prompt/context characters fell from 14,038 to 5,911 (57.9%); this is not a measured latency improvement.
-- Added a first-TTS word-boundary flush after five words / 28 characters. Existing first-token/text/audio, TTS queue/synthesis and total-turn timing logs remain, and prompt-size logging records counts only.
+- Added a first-TTS flush after a short clause or five complete words. Existing first-token/text/audio, TTS queue/synthesis and total-turn timing logs remain, and prompt-size logging records counts only.
 - Automatic memory extraction no longer depends on a repeated save request. It remains consent-checked before model use and again before each persistence operation, limits candidates to durable relevant user facts, skips disallowed categories/noise, and deduplicates.
 
 ### Verification
@@ -18,6 +18,22 @@
 - `npm run build`: passed; Vite reports its existing `__dirname` configuration warning.
 - Scoped Ruff `E`/`F`/`I` checks on changed backend modules/tests: passed.
 - No live Groq/Cartesia before/after latency run was made; compare runtime `time_to_first_text_ms`, `time_to_first_tts_audio_ms`, and stage-duration logs under equivalent provider/network conditions.
+
+## 2026-12-09 — Live voice pause tuning
+
+- Lowered browser silence endpointing from 850 ms to 700 ms and log the measured endpoint delay as `endpoint_ms`.
+- Flush TTS on short comma/clause boundaries or a five-word budget. Two bounded TTS workers synthesize ahead, while emitted audio remains in original order.
+- Added `stt_ms`, `llm_ttft_ms`, `tts_first_chunk_ms`, and server/client `inter_chunk_gap_ms` logs alongside existing stage, queue, and total-turn timings. Memory extraction remains fire-and-forget and does not gate progressive audio; Groq and Cartesia async clients remain reusable.
+- Added regression tests for early clause/word flushing, delivery before the reply stream finishes, concurrent synthesis with ordered audio, and latency metric logging.
+- Live provider/network latency was not benchmarked in this environment; the automated tests validate ordering and early flush behavior, not production millisecond gains.
+- Validation: `python -m pytest tests -q` — **196 passed**, two dependency deprecation warnings; `npm run build` — passed; scoped Ruff checks and `git diff --check` — passed.
+
+## 2026-12-09 — Language detection and switching
+
+- Detect Devanagari Hindi and Roman-script Hinglish from the first text message or voice transcript so the initial Groq response and TTS use the detected language.
+- Track the latest clear user-language signal and permit clear shifts between English, Hinglish, and Hindi. Keep the existing language through tiny acknowledgements or ambiguous fillers.
+- Maintain the language-specific rules: English-only responses, Roman-script conversational Hinglish, Devanagari Hindi, and feminine first-person forms in Hindi/Hinglish.
+- Added coverage for first-turn detection, text response language, and mid-chat switching; verified with the backend suite and frontend build. These automated checks do not represent a live provider latency benchmark.
 
 ## Completed and verified
 
