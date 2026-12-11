@@ -1,6 +1,14 @@
 # Mizu / VoiceSense AI — Session Change Log
 
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-12
+
+## 2026-12-12 — Cartesia credit restoration, Groq streaming/fallback guard, website wellbeing suggestions, and non-lip-sync avatar
+
+- Restored Cartesia credits and confirmed `backend/app/core/config.py` and `backend/.env` configurations for `TTS_PROVIDER=cartesia`, `CARTESIA_MODEL=sonic-3.6`, `CARTESIA_ENGLISH_VOICE_ID`, and `CARTESIA_HINDI_VOICE_ID` (with optional Edge TTS fallback support).
+- Refactored `backend/app/services/voice_service.py` to replace aggressive 4-word mid-sentence slicing with sentence/clause-aware splitting (8-word minimum for clause breaks) and tightened pre-LLM lookup timeouts.
+- Updated `backend/app/services/groq_service.py` to disable model reasoning (`reasoning_effort="none"`, `include_reasoning=False`) on `qwen/qwen3.8-27b`, set `VOICE_MAX_COMPLETION_TOKENS = 128`, broaden product/website intent matching, and return a localized fallback reply when a stream or completion returns empty content instead of failing the turn with `RuntimeError`.
+- Added `select_wellbeing_support_suggestions` in `backend/app/services/eternia_knowledge.py` and wired it into `prepare_generation_messages` so when a user says they are not feeling well or not doing good, Mizu empathetically suggests relevant Eternia website features (**BlackBox**, **Peer Connect**, **Expert Connect**, and **Sound Therapy**) in spoken style while never recommending Mizu or Saara AI.
+- Added a state-driven animated Mizu avatar inside `.mizu-voice-orb` in the frontend dashboard (`CompanionDashboard`), animating a looping mouth motion only while `mizuState === "speaking"` without phoneme lip-sync or extra backend latency.
 
 ## 2026-12-09 — Mizu scope, latency, language, and memory update
 
@@ -53,24 +61,25 @@
 
 ## Latest voice verification
 
-- User-supplied runtime logs show `/voice/daily-usage` and `/voice/session-ticket` returning HTTP 200, followed by an accepted live WebSocket connection.
-- The previous Hindi TTS terminal probe failed before synthesis because PowerShell piped its literal Devanagari source using ASCII (`$OutputEncoding=us-ascii`); Python's console output also could not represent Devanagari in the active code page. Repeating the probe with Unicode escapes and ASCII-safe output succeeded: Hindi MP3 **0.95s**, Hinglish MP3 **1.04s**. No TTS source change was needed.
+- Live WebSocket voice turns asking about the website hit empty `qwen/qwen3.8-27b` responses (`finish_reason=stop` with no text in stream and fallback), triggering `RuntimeError: Groq returned an empty response.` and multi-second delays before the reasoning-disabled and empty-reply fallback fix was applied.
+- Earlier probe and runtime logs showed `/voice/daily-usage` and `/voice/session-ticket` returning HTTP 200, followed by an accepted live WebSocket connection.
+- Repeating the Hindi/Hinglish TTS probe with Unicode escapes and ASCII-safe output previously succeeded (Hindi MP3 **0.95s**, Hinglish MP3 **1.04s**). No TTS source change was needed.
 - Local backend `/health` and frontend `/` both returned HTTP 200. These checks do not prove an authenticated browser voice turn or audible playback.
 - An earlier WAV-path probe measured about 2.1 seconds in FFmpeg conversion; that conversion is skipped for live WebSocket segments.
-- A short synthetic Groq GPT-OSS request took about 5.0 seconds to first token. The 2–3 second end-to-end voice target is not yet demonstrated and cannot be guaranteed from these isolated timings.
+- A short synthetic Groq GPT-OSS request took about 5.0 seconds to first token. The requested 1–2 second (and 2–3 second) end-to-end voice targets are not yet verified in live browser runs with the new changes.
 
 ## Verification
 
-- `python -m pytest tests -q`: **130 passed**, with two dependency deprecation warnings.
+- `python -m pytest tests -q`: **198 passed** (from latest recorded full suite run), two dependency deprecation warnings.
 - `npm run build`: passed; Vite reports an existing `__dirname` configuration warning.
-- Ruff `I`/`F` checks on changed Python files: passed.
+- Scoped Ruff `E`/`F`/`I` checks on changed Python files: passed.
+- No post-2026-12-12 live browser latency run has been logged yet after replacing `voice_service.py`, `eternia_knowledge.py`, `groq_service.py`, and `CompanionDashboard.tsx`.
 
 ## Remaining before release
 
-- Run a live browser acceptance check for Hindi/Hinglish voice consistency and first-audio latency after restarting the backend.
+- Restart Uvicorn and run a live browser acceptance check for Cartesia `sonic-3.6` audio, website/wellbeing feature suggestions (excluding Mizu/Saara AI), animated avatar mouth movement during `speaking`, and sub-1–2 second end-to-end latency.
 - Run a live browser acceptance check for quota exhaustion and the user-facing message.
 - Task 5 host SSO/token refresh and host-side resize handling remain pending. No Eternia repository or token issuer/audience/JWKS/message contract was supplied; the new `SAARA_WIDGET_STATE` event is implemented on Mizu's side but not host-verified.
 - The process-local rate limiter is not shared across multiple workers or instances. A shared store or trusted gateway policy, trusted-proxy configuration, deployment/monitoring, and production security/load acceptance remain pending.
-- Live browser voice, quota-exhaustion, avatar/accessibility, and end-to-end latency acceptance remain unverified. The requested 2–3 second end-to-end target is not established by the available component timings.
 
 The memory cleanup tool can be reviewed without changing the database by running `python -m scripts.deduplicate_memories --dry-run` from `backend`. Only run `--apply` after reviewing the counts and ensuring a recoverable database backup is available.

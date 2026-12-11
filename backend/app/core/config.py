@@ -50,7 +50,8 @@ class Settings(BaseSettings):
     groq_temperature: float = Field(default=0.7, ge=0, le=2)
     groq_max_tokens: int = Field(default=1024, ge=1, le=8192)
 
-    # Cartesia TTS
+    # Text to speech
+    tts_provider: Literal["edge", "cartesia"] = "edge"
     cartesia_api_key: str | None = None
     cartesia_model: str = "sonic-3.6"
     cartesia_hindi_voice_id: str | None = None
@@ -59,7 +60,7 @@ class Settings(BaseSettings):
     )
     cartesia_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     cartesia_fallback_enabled: bool = False
-    edge_tts_english_voice: str = "en-US-JennyNeural"
+    edge_tts_english_voice: str = "en-IN-NeerjaNeural"
     edge_tts_hindi_voice: str = "hi-IN-SwaraNeural"
 
     # CORS
@@ -128,7 +129,11 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_production_configuration(self) -> "Settings":
         errors = []
-        if self.cartesia_api_key and self.cartesia_api_key.strip():
+        if (
+            self.tts_provider == "cartesia"
+            and self.cartesia_api_key
+            and self.cartesia_api_key.strip()
+        ):
             if not self.cartesia_model.strip():
                 errors.append("CARTESIA_MODEL must not be empty")
             if not self.cartesia_english_voice_id or not (
@@ -165,10 +170,15 @@ class Settings(BaseSettings):
         if not self.groq_api_key or not self.groq_api_key.strip():
             errors.append("GROQ_API_KEY is required")
         if (
-            not self.cartesia_api_key or not self.cartesia_api_key.strip()
-        ) and not self.cartesia_fallback_enabled:
+            self.tts_provider == "cartesia"
+            and (
+                not self.cartesia_api_key
+                or not self.cartesia_api_key.strip()
+            )
+            and not self.cartesia_fallback_enabled
+        ):
             errors.append(
-                "CARTESIA_API_KEY is required unless the Edge TTS fallback is explicitly enabled"
+                "CARTESIA_API_KEY is required when TTS_PROVIDER=cartesia unless the Edge TTS fallback is explicitly enabled"
             )
         if self.database_provider == "supabase":
             if not self.supabase_url or not self.supabase_url.strip():

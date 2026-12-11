@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -21,6 +22,7 @@ from app.services.speech_to_text import (
     SUPPORTED_AUDIO_TYPES,
     normalize_audio_type,
 )
+from app.services.voice_context_cache import voice_context_cache
 from app.services.voice_service import stream_voice_turn
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,41 @@ ALLOWED_EXTENSIONS = {
     ".aac",
 }
 
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _fire_and_forget(coro, *, name: str) -> None:
+    task = asyncio.create_task(coro, name=name)
+    _background_tasks.add(task)
+
+    def _done(done_task: asyncio.Task) -> None:
+        _background_tasks.discard(done_task)
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            logger.error(
+                "Live voice background task failed: task=%s",
+                name,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+
+    task.add_done_callback(_done)
+
+
+async def _warm_context_cache(user_id: str) -> None:
+    """Warm memory and identity caches in the background on session start."""
+    with contextlib.suppress(Exception):
+        from app.services.voice_service import (
+            get_voice_identity_context,
+            get_voice_memory_context,
+        )
+
+        await asyncio.gather(
+            get_voice_memory_context(user_id),
+            get_voice_identity_context(user_id),
+        )
+
 
 @router.websocket("/voice/live")
 async def live_voice(websocket: WebSocket):
@@ -64,6 +101,7 @@ async def live_voice(websocket: WebSocket):
 
     processing_task: asyncio.Task | None = None
     usage_session_id: str | None = None
+    user_id: str | None = None
 
     try:
         # 1. Authenticate using the single-use session ticket.
@@ -126,21 +164,26 @@ async def live_voice(websocket: WebSocket):
         user_id = session["user_id"]
         conversation_id = session["conversation_id"]
 
-        # 2. Verify conversation ownership.
-        conversation = await conversation_repository.get_conversation(
-            conversation_id=conversation_id,
-            user_id=user_id,
+        # 2. Verify conversation ownership and daily quota concurrently.
+        conversation, (is_limit_reached, remaining_seconds) = (
+            await asyncio.gather(
+                conversation_repository.get_conversation(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                ),
+                conversation_repository.get_daily_usage_status(user_id),
+            )
         )
 
-        logger.info("Live voice: conversation ownership verified=%s.", conversation is not None)
+        logger.info(
+            "Live voice: conversation ownership verified=%s.",
+            conversation is not None,
+        )
 
         if conversation is None:
             await websocket.close(code=4403)
             return
 
-        is_limit_reached, remaining_seconds = (
-            await conversation_repository.get_daily_usage_status(user_id)
-        )
         if is_limit_reached:
             await websocket.send_json({
                 "type": "session_expired",
@@ -156,22 +199,12 @@ async def live_voice(websocket: WebSocket):
                 conversation_id=conversation_id,
             )
         )
-        is_limit_reached, remaining_seconds = (
-            await conversation_repository.get_daily_usage_status(user_id)
+
+        # Warm memory/identity cache in the background right after session starts.
+        _fire_and_forget(
+            _warm_context_cache(user_id),
+            name="mizu-warm-voice-cache",
         )
-        if is_limit_reached:
-            await conversation_repository.end_daily_voice_session(
-                user_id=user_id,
-                session_id=usage_session_id,
-            )
-            usage_session_id = None
-            await websocket.send_json({
-                "type": "session_expired",
-                "detail": DAILY_VOICE_LIMIT_DETAIL,
-                "remaining_seconds": 0,
-            })
-            await websocket.close(code=4403)
-            return
 
         await websocket.send_json({
             "type": "session_ready",
@@ -204,17 +237,17 @@ async def live_voice(websocket: WebSocket):
             """
             Run the progressive voice pipeline.
 
-            Transcript metadata, WAV segments and final response are
+            Transcript metadata, MP3 segments and final response are
             forwarded as soon as the service yields each event.
             """
             nonlocal processing_task
             try:
-                # Retrieve conversation history.
+                # Fetch recent messages with a small limit for low-latency turns.
                 history_result = await conversation_repository.get_messages(
                     conversation_id=conversation_id,
                     user_id=user_id,
                     skip=0,
-                    limit=50,
+                    limit=12,
                 )
 
                 if (
@@ -300,7 +333,7 @@ async def live_voice(websocket: WebSocket):
 
                         await websocket.send_bytes(audio_segment)
 
-                    # Persist and send the completed assistant response.
+                    # Send response immediately and persist turns in background.
                     elif event_type == "complete":
                         reply = event.get("reply")
                         mode = event.get("mode")
@@ -320,25 +353,23 @@ async def live_voice(websocket: WebSocket):
                         if current_task and current_task.cancelling():
                             return
 
-                        # Persist the user turn.
-                        await conversation_repository.add_message(
-                            conversation_id=conversation_id,
-                            user_id=user_id,
-                            role="user",
-                            content=transcript,
+                        _fire_and_forget(
+                            conversation_repository.add_message(
+                                conversation_id=conversation_id,
+                                user_id=user_id,
+                                role="user",
+                                content=transcript,
+                            ),
+                            name="mizu-live-save-user",
                         )
-
-                        current_task = asyncio.current_task()
-
-                        if current_task and current_task.cancelling():
-                            return
-
-                        # Persist the assistant turn.
-                        await conversation_repository.add_message(
-                            conversation_id=conversation_id,
-                            user_id=user_id,
-                            role="assistant",
-                            content=reply,
+                        _fire_and_forget(
+                            conversation_repository.add_message(
+                                conversation_id=conversation_id,
+                                user_id=user_id,
+                                role="assistant",
+                                content=reply,
+                            ),
+                            name="mizu-live-save-assistant",
                         )
 
                         await websocket.send_json({
@@ -819,7 +850,7 @@ async def live_voice(websocket: WebSocket):
             except Exception:
                 pass
 
-        if usage_session_id is not None:
+        if usage_session_id is not None and user_id is not None:
             try:
                 await conversation_repository.end_daily_voice_session(
                     user_id=user_id,
@@ -836,15 +867,10 @@ async def live_voice(websocket: WebSocket):
                     "retrying cleanup once.",
                     exc_info=True,
                 )
-                try:
+                with contextlib.suppress(Exception):
                     await conversation_repository.end_daily_voice_session(
                         user_id=user_id,
                         session_id=usage_session_id,
-                    )
-                except Exception:
-                    logger.exception(
-                        "Live voice usage-session cleanup retry failed; "
-                        "WebSocket teardown continues."
                     )
             except Exception:
                 logger.exception(

@@ -53,6 +53,10 @@ _AMBIGUOUS_LANGUAGE_FILLERS = {
     "hello",
 }
 
+PRE_LLM_LOOKUP_TIMEOUT_SECONDS = 0.2
+_MIN_CLAUSE_WORDS = 5
+_MIN_CLAUSE_CHARS = 20
+
 
 async def _measure_voice_stage(
     stage: str,
@@ -67,6 +71,23 @@ async def _measure_voice_stage(
             stage,
             (time.perf_counter() - started) * 1000,
         )
+
+
+async def _with_soft_timeout(
+    stage: str,
+    operation: Awaitable[_T],
+    fallback: _T,
+    timeout_seconds: float = PRE_LLM_LOOKUP_TIMEOUT_SECONDS,
+) -> _T:
+    try:
+        return await asyncio.wait_for(operation, timeout=timeout_seconds)
+    except TimeoutError:
+        logger.warning(
+            "Mizu voice stage exceeded budget; using fallback. stage=%s timeout_ms=%.1f",
+            stage,
+            timeout_seconds * 1000,
+        )
+        return fallback
 
 
 async def _measure_transcription(
@@ -202,6 +223,7 @@ async def get_voice_identity_context(user_id: str | None) -> str:
 # Keep references to extraction tasks until they finish.
 _memory_extraction_tasks: set[asyncio.Task] = set()
 
+
 def schedule_memory_extraction(
     user_id: str | None,
     conversation_history: list[dict[str, str]],
@@ -223,6 +245,7 @@ def schedule_memory_extraction(
         name="mizu-memory-extraction",
     )
     _memory_extraction_tasks.add(task)
+
     def _on_task_done(completed_task: asyncio.Task) -> None:
         _memory_extraction_tasks.discard(completed_task)
         if completed_task.cancelled():
@@ -233,7 +256,9 @@ def schedule_memory_extraction(
                 "Mizu background memory extraction task failed.",
                 exc_info=(type(error), error, error.__traceback__),
             )
+
     task.add_done_callback(_on_task_done)
+
 
 # Response and audio safety limits
 
@@ -242,18 +267,15 @@ MAX_TTS_CHUNK_LENGTH = 220
 MAX_RESPONSE_TEXT_LENGTH = 5000
 
 MAX_TTS_CHUNKS = 25
-_TTS_WORD_BUDGET = 5
-_TTS_CONTINUATION_WORDS = {
-    "a", "an", "and", "at", "but", "for", "in", "of", "on", "or", "the", "to", "with",
-}
 
 MAX_COMBINED_AUDIO_BYTES = 50 * 1024 * 1024
 
-# Fast retry for transient Edge TTS/network hiccups.
+# Fast retry for transient TTS/network hiccups within a tight latency budget.
 
-TTS_MAX_RETRIES = 2
+TTS_MAX_RETRIES = 1
 
-TTS_RETRY_DELAYS_SECONDS = (0.25, 0.75)
+TTS_RETRY_DELAYS_SECONDS = (0.1,)
+
 
 def _speech_text_log_fields(text: str) -> dict[str, object]:
     """Provide actionable, privacy-preserving context for TTS diagnostics."""
@@ -261,6 +283,7 @@ def _speech_text_log_fields(text: str) -> dict[str, object]:
         "characters": len(text),
         "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()[:12],
     }
+
 
 def _is_retryable_tts_error(exc: Exception) -> bool:
     """Return True only for errors that may succeed on a subsequent attempt."""
@@ -313,6 +336,7 @@ def _is_retryable_tts_error(exc: Exception) -> bool:
         current = current.__cause__ or current.__context__
     return False
 
+
 async def generate_speech_with_retry(
     text: str,
     *,
@@ -320,7 +344,7 @@ async def generate_speech_with_retry(
     language: str | None = None,
     output_format: Literal["wav", "mp3"] = "wav",
 ) -> bytes:
-    """Generate one speech segment, retrying transient failures up to 3 times."""
+    """Generate one speech segment with a fast single retry on transient errors."""
     for attempt in range(TTS_MAX_RETRIES + 1):
         try:
             audio = await generate_speech(
@@ -346,7 +370,7 @@ async def generate_speech_with_retry(
             log_fields = _speech_text_log_fields(text)
             logger.warning(
                 "Transient Mizu TTS failure; retrying. "
-                "segment=%s attempt=%d/%d delay_seconds=%d error_type=%s "
+                "segment=%s attempt=%d/%d delay_seconds=%.2f error_type=%s "
                 "characters=%d text_sha256=%s",
                 segment_number if segment_number is not None else "single",
                 attempt + 1,
@@ -359,11 +383,13 @@ async def generate_speech_with_retry(
             await asyncio.sleep(delay)
     raise RuntimeError("TTS retry loop exited unexpectedly.")
 
+
 FFMPEG_FALLBACK = (
     r"C:\Users\sahil\AppData\Local\Microsoft\WinGet\Packages"
     r"\Gyan.FFmpeg.Shared_Microsoft.Winget.Source_8wekyb3d8bbwe"
     r"\ffmpeg-9.0.2-full_build-shared\bin\ffmpeg.exe"
 )
+
 
 def get_ffmpeg_path() -> str:
     """Find FFmpeg using PATH or the known Windows installation."""
@@ -375,6 +401,7 @@ def get_ffmpeg_path() -> str:
     raise RuntimeError(
         "FFmpeg executable not found. Install FFmpeg or configure its path."
     )
+
 
 def split_text_for_speech(text: str) -> list[str]:
     """Split responses into chunks supported by the TTS service."""
@@ -413,6 +440,7 @@ def split_text_for_speech(text: str) -> list[str]:
         )
     return chunks
 
+
 def _combine_wav_audio_sync(audio_chunks: list[bytes]) -> bytes:
     """Validate WAV chunks and combine them using FFmpeg."""
     if not audio_chunks:
@@ -449,7 +477,6 @@ def _combine_wav_audio_sync(audio_chunks: list[bytes]) -> bytes:
                 f"Audio chunk {index + 1} is not a valid WAV file."
             ) from exc
     ffmpeg_path = get_ffmpeg_path()
-    # Temporary files avoid command-line size limits on Windows.
     with tempfile.TemporaryDirectory(prefix="mizu_audio_") as temp_dir:
         temp_path = Path(temp_dir)
         input_paths = []
@@ -457,7 +484,7 @@ def _combine_wav_audio_sync(audio_chunks: list[bytes]) -> bytes:
             input_path = temp_path / f"chunk_{index:03d}.wav"
             input_path.write_bytes(audio_data)
             input_paths.append(input_path)
-        command = [ffmpeg_path, "-hide_banner", "-loglevel", "error"]
+        command = [ffmpeg_path, "-nostdin", "-hide_banner", "-loglevel", "error"]
         for input_path in input_paths:
             command.extend(["-i", str(input_path)])
         command.extend([
@@ -502,9 +529,11 @@ def _combine_wav_audio_sync(audio_chunks: list[bytes]) -> bytes:
             )
         return combined_audio
 
+
 def combine_wav_audio(audio_chunks: list[bytes]) -> bytes:
     """Synchronous compatibility wrapper."""
     return _combine_wav_audio_sync(audio_chunks)
+
 
 async def generate_response_audio(
     text: str,
@@ -513,26 +542,35 @@ async def generate_response_audio(
 ) -> bytes:
     """Generate and safely combine speech for a complete response."""
     chunks = split_text_for_speech(text)
-    audio_chunks = []
-    total_size = 0
     tts_started = time.perf_counter()
-    try:
-        for index, chunk in enumerate(chunks, start=1):
+    semaphore = asyncio.Semaphore(3)
+
+    async def _synth_one(index: int, chunk: str) -> tuple[int, bytes, float]:
+        async with semaphore:
             chunk_started = time.perf_counter()
             audio = await generate_speech_with_retry(
                 chunk,
                 segment_number=index,
                 language=language,
             )
-            chunk_elapsed = time.perf_counter() - chunk_started
+            elapsed_ms = (time.perf_counter() - chunk_started) * 1000
+            if not audio:
+                raise RuntimeError("TTS returned empty audio.")
+            return index, audio, elapsed_ms
+
+    try:
+        results = await asyncio.gather(
+            *(_synth_one(idx, chunk) for idx, chunk in enumerate(chunks, start=1))
+        )
+        audio_chunks: list[bytes] = []
+        total_size = 0
+        for index, audio, chunk_ms in results:
             logger.info(
                 "Mizu TTS chunk completed: chunk=%d/%d duration_ms=%.2f",
                 index,
                 len(chunks),
-                chunk_elapsed * 1000,
+                chunk_ms,
             )
-            if not audio:
-                raise RuntimeError("TTS returned empty audio.")
             total_size += len(audio)
             if total_size > MAX_COMBINED_AUDIO_BYTES:
                 raise ValueError("Generated audio exceeds the permitted size.")
@@ -540,12 +578,12 @@ async def generate_response_audio(
     finally:
         logger.info(
             "Mizu TTS generation finished: chunks=%d duration_ms=%.2f",
-            len(audio_chunks),
+            len(chunks),
             (time.perf_counter() - tts_started) * 1000,
         )
+
     combine_started = time.perf_counter()
     try:
-        # FFmpeg runs outside the asyncio event loop.
         combined_audio = await asyncio.to_thread(
             _combine_wav_audio_sync,
             audio_chunks,
@@ -558,6 +596,7 @@ async def generate_response_audio(
         )
     return combined_audio
 
+
 async def get_vocal_delivery_cues(
     audio_data: bytes,
 ) -> dict[str, str] | None:
@@ -568,12 +607,12 @@ async def get_vocal_delivery_cues(
             audio_data,
         )
     except (OSError, RuntimeError, ValueError) as error:
-        # Acoustic analysis is optional: never break normal voice processing.
         logger.warning(
             "Acoustic vocal analysis was unavailable. error_type=%s",
             type(error).__name__,
         )
         return None
+
 
 async def process_voice_turn(
     audio_data: bytes,
@@ -593,7 +632,6 @@ async def process_voice_turn(
     if not audio_data:
         raise ValueError("Incoming audio is empty.")
     try:
-        # 1. Speech recognition
         stage_started = time.perf_counter()
         try:
             transcript = await _measure_transcription(
@@ -616,9 +654,12 @@ async def process_voice_turn(
             "Mizu voice response language selected: language=%s",
             response_language,
         )
-        vocal_delivery_cues = await get_vocal_delivery_cues(audio_data)
+        vocal_delivery_cues = await _with_soft_timeout(
+            "acoustic_analysis",
+            get_vocal_delivery_cues(audio_data),
+            None,
+        )
 
-        # 2. Conversation mode
         stage_started = time.perf_counter()
         try:
             selected_mode = detect_conversation_mode(transcript)
@@ -627,15 +668,23 @@ async def process_voice_turn(
                 "Mizu voice stage completed: stage=mode_detection duration_ms=%.2f",
                 (time.perf_counter() - stage_started) * 1000,
             )
-        # 3. Conversation history
         history = list(conversation_history or [])
         history.append({
             "role": "user",
             "content": transcript,
         })
-        memory_context = await get_voice_memory_context(user_id)
-        identity_context = await get_voice_identity_context(user_id)
-        # 4. Generate response
+        memory_context, identity_context = await asyncio.gather(
+            _with_soft_timeout(
+                "memory_context_lookup",
+                get_voice_memory_context(user_id),
+                "",
+            ),
+            _with_soft_timeout(
+                "identity_context_lookup",
+                get_voice_identity_context(user_id),
+                "",
+            ),
+        )
         stage_started = time.perf_counter()
         response_source = "unknown"
         try:
@@ -665,14 +714,12 @@ async def process_voice_turn(
             )
         if not reply or not reply.strip():
             raise RuntimeError("Mizu generated an empty response.")
-        # Extract only Groq-generated conversational turns; never safety replies.
         if response_source == "groq":
             schedule_memory_extraction(
                 user_id=user_id,
                 conversation_history=history,
                 assistant_reply=reply,
             )
-        # 5. Generate final speech
         stage_started = time.perf_counter()
         try:
             audio_output = await generate_response_audio(
@@ -697,6 +744,7 @@ async def process_voice_turn(
             (time.perf_counter() - total_started) * 1000,
         )
 
+
 def _has_speakable_content(text: str) -> bool:
     """
     Return True when text contains at least one Unicode letter or number.
@@ -705,38 +753,29 @@ def _has_speakable_content(text: str) -> bool:
     """
     return isinstance(text, str) and any(char.isalnum() for char in text)
 
+
 def _extract_ready_speech(
     buffer: str,
 ) -> tuple[str | None, str]:
     """
-    Extract a sentence, clause, or short word-bounded segment early.
+    Extract complete sentences or natural clauses early enough to start TTS
+    quickly while avoiding choppy micro-chunks.
     """
     for match in re.finditer(r"(?<=[.!?\u0964])\s+", buffer):
         ready_text = buffer[:match.start()].strip()
-        if len(ready_text) >= 6:
+        if len(ready_text.split()) >= 2 and len(ready_text) >= 6:
             remaining = buffer[match.end():]
             return ready_text, remaining
+
     for match in re.finditer(r"(?<=[,;:])\s+", buffer):
         ready_text = buffer[:match.start() + 1].strip()
-        if len(ready_text.split()) >= 3 and len(ready_text) >= 8:
+        if (
+            len(ready_text.split()) >= _MIN_CLAUSE_WORDS
+            and len(ready_text) >= _MIN_CLAUSE_CHARS
+        ):
             remaining = buffer[match.end():]
             return ready_text, remaining
-    word_spans = list(re.finditer(r"\S+", buffer))
-    if (
-        len(word_spans) >= _TTS_WORD_BUDGET
-        and not re.search(r"[.!?\u0964]\s*$", buffer)
-    ):
-        budget_index = _TTS_WORD_BUDGET - 1
-        if (
-            word_spans[budget_index].group().lower()
-            in _TTS_CONTINUATION_WORDS
-        ):
-            budget_index += 1
-        if budget_index >= len(word_spans):
-            return None, buffer
-        split_at = word_spans[budget_index].end()
-        if split_at < len(buffer) and buffer[split_at].isspace():
-            return buffer[:split_at].strip(), buffer[split_at:].lstrip()
+
     if len(buffer) > MAX_TTS_CHUNK_LENGTH:
         split_at = buffer.rfind(
             " ",
@@ -748,7 +787,9 @@ def _extract_ready_speech(
         ready_text = buffer[:split_at].strip()
         remaining = buffer[split_at + 1:]
         return ready_text or None, remaining
+
     return None, buffer
+
 
 async def stream_voice_turn(
     audio_data: bytes,
@@ -774,31 +815,26 @@ async def stream_voice_turn(
     producer_task: asyncio.Task | None = None
     tts_worker_tasks: list[asyncio.Task] = []
     try:
-        # 1. Run Whisper transcription alongside memory, identity & acoustic lookups.
         stage_started = time.perf_counter()
-        transcript, memory_context, identity_context, vocal_delivery_cues = (
-            await asyncio.gather(
-                _measure_voice_stage(
-                    "transcription",
-                    _measure_transcription(
-                        audio_data,
-                        filename,
-                        content_type,
-                    ),
+        transcript, memory_context, identity_context = await asyncio.gather(
+            _measure_voice_stage(
+                "transcription",
+                _measure_transcription(
+                    audio_data,
+                    filename,
+                    content_type,
                 ),
-                _measure_voice_stage(
-                    "memory_context_lookup",
-                    get_voice_memory_context(user_id),
-                ),
-                _measure_voice_stage(
-                    "identity_context_lookup",
-                    get_voice_identity_context(user_id),
-                ),
-                _measure_voice_stage(
-                    "acoustic_analysis",
-                    get_vocal_delivery_cues(audio_data),
-                ),
-            )
+            ),
+            _with_soft_timeout(
+                "memory_context_lookup",
+                get_voice_memory_context(user_id),
+                "",
+            ),
+            _with_soft_timeout(
+                "identity_context_lookup",
+                get_voice_identity_context(user_id),
+                "",
+            ),
         )
         pre_llm_ready_ms = (time.perf_counter() - stage_started) * 1000
         logger.info(
@@ -816,7 +852,6 @@ async def stream_voice_turn(
             response_language,
         )
 
-        # 2. Detect conversation mode and build history.
         selected_mode = detect_conversation_mode(transcript)
         history = list(conversation_history or [])
         history.append({"role": "user", "content": transcript})
@@ -825,9 +860,6 @@ async def stream_voice_turn(
             "transcript": transcript,
             "mode": selected_mode.value,
         }
-        vocal_cue = sanitize_vocal_cue(vocal_delivery_cues)
-        if vocal_cue is not None:
-            metadata["vocal_cue"] = vocal_cue
         yield metadata
         safety_reply = get_safety_response(
             selected_mode,
@@ -843,6 +875,7 @@ async def stream_voice_turn(
         first_audio_logged = False
         last_audio_emitted_at: float | None = None
         response_chars = 0
+
         async def synthesize_and_emit(text: str) -> AsyncIterator[dict]:
             """
             Synthesize one or more bounded chunks.
@@ -923,7 +956,7 @@ async def stream_voice_turn(
                     chunk_ms,
                 )
                 yield event
-        # 3. Predefined safety response path.
+
         if safety_reply is not None:
             reply = safety_reply
             async for event in synthesize_and_emit(reply):
@@ -937,9 +970,7 @@ async def stream_voice_turn(
                 "audio_failures": failed_tts_chunks,
             }
             return
-        # 4. Concurrent Groq -> bounded text queue -> ordered TTS workers.
-        # Two workers let the next segment synthesize while the current audio
-        # is being delivered, without changing playback order.
+
         worker_count = 2
         speech_queue: asyncio.Queue[
             tuple[int, str, float] | None
@@ -1038,7 +1069,7 @@ async def stream_voice_turn(
                     memory_context=memory_context,
                     identity_context=identity_context,
                     page_context=page_context,
-                    vocal_delivery_cues=vocal_delivery_cues,
+                    vocal_delivery_cues=None,
                     response_language=response_language,
                 ):
                     if not token:
@@ -1185,7 +1216,6 @@ async def stream_voice_turn(
         reply = "".join(response_parts).strip()
         if not reply:
             raise RuntimeError("Mizu generated an empty response.")
-        # The predefined safety-response path returns earlier and is not extracted.
         schedule_memory_extraction(
             user_id=user_id,
             conversation_history=history,
@@ -1200,7 +1230,6 @@ async def stream_voice_turn(
             total_audio_bytes,
             (time.perf_counter() - total_started) * 1000,
         )
-        # Text completion is still delivered if one or more TTS segments fail.
         yield {
             "type": "complete",
             "reply": reply,
@@ -1210,8 +1239,6 @@ async def stream_voice_turn(
             "audio_failures": failed_tts_chunks,
         }
     finally:
-        # If the browser disconnects or the consumer errors, stop Groq
-        # generation instead of leaving a background task running.
         if producer_task is not None and not producer_task.done():
             producer_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

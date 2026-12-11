@@ -1,5 +1,6 @@
-
+import asyncio
 import base64
+import contextlib
 import io
 import json
 import logging
@@ -43,6 +44,27 @@ SUPPORTED_AUDIO_TYPES = {
     "audio/ogg",
     "audio/flac",
 }
+
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _fire_and_forget(coro, *, name: str) -> None:
+    task = asyncio.create_task(coro, name=name)
+    _background_tasks.add(task)
+
+    def _done(done_task: asyncio.Task) -> None:
+        _background_tasks.discard(done_task)
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            logger.error(
+                "Background voice task failed: task=%s",
+                name,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+
+    task.add_done_callback(_done)
 
 
 def normalize_audio_content_type(content_type: str | None) -> str:
@@ -112,11 +134,14 @@ async def send_voice_message(
             detail="Audio recording exceeds the 15 MB limit.",
         )
 
-    history_result = await conversation_repository.get_messages(
-        conversation_id=conversation_id,
-        user_id=user_id,
-        skip=0,
-        limit=50,
+    history_result, remaining_seconds = await asyncio.gather(
+        conversation_repository.get_messages(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            skip=0,
+            limit=50,
+        ),
+        ensure_daily_voice_available(user_id),
     )
 
     if history_result is None:
@@ -139,14 +164,12 @@ async def send_voice_message(
     usage_session_id: str | None = None
 
     try:
-        await ensure_daily_voice_available(user_id)
         usage_session_id = (
             await conversation_repository.start_daily_voice_session(
                 user_id=user_id,
                 conversation_id=conversation_id,
             )
         )
-        await ensure_daily_voice_available(user_id)
 
         result = await process_voice_turn(
             audio_data=audio_data,
@@ -156,45 +179,43 @@ async def send_voice_message(
             user_id=user_id,
         )
 
-        user_message = await conversation_repository.add_message(
-            conversation_id=conversation_id,
-            user_id=user_id,
-            role="user",
-            content=result["transcript"],
+        # Persist conversation turns in the background so audio streams immediately.
+        _fire_and_forget(
+            conversation_repository.add_message(
+                conversation_id=conversation_id,
+                user_id=user_id,
+                role="user",
+                content=result["transcript"],
+            ),
+            name="mizu-save-user-msg",
         )
-
-        if user_message is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found.",
-            )
-
-        assistant_message = await conversation_repository.add_message(
-            conversation_id=conversation_id,
-            user_id=user_id,
-            role="assistant",
-            content=result["reply"],
+        _fire_and_forget(
+            conversation_repository.add_message(
+                conversation_id=conversation_id,
+                user_id=user_id,
+                role="assistant",
+                content=result["reply"],
+            ),
+            name="mizu-save-assistant-msg",
         )
-
-        if assistant_message is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found.",
-            )
 
         logger.info(
             "Voice interaction completed for conversation %s",
             conversation_id,
         )
 
-        await conversation_repository.end_daily_voice_session(
-            user_id=user_id,
-            session_id=usage_session_id,
-        )
+        session_to_close = usage_session_id
         usage_session_id = None
-        _, remaining_seconds = (
-            await conversation_repository.get_daily_usage_status(user_id)
-        )
+
+        async def _finish_session() -> None:
+            if session_to_close is not None:
+                with contextlib.suppress(Exception):
+                    await conversation_repository.end_daily_voice_session(
+                        user_id=user_id,
+                        session_id=session_to_close,
+                    )
+
+        _fire_and_forget(_finish_session(), name="mizu-end-voice-session")
 
         headers = {
             "X-Conversation-Id": conversation_id,
@@ -229,10 +250,11 @@ async def send_voice_message(
 
     finally:
         if usage_session_id is not None:
-            await conversation_repository.end_daily_voice_session(
-                user_id=user_id,
-                session_id=usage_session_id,
-            )
+            with contextlib.suppress(Exception):
+                await conversation_repository.end_daily_voice_session(
+                    user_id=user_id,
+                    session_id=usage_session_id,
+                )
         await audio.close()
 
 
@@ -245,7 +267,7 @@ async def stream_voice_message(
     audio: UploadFile = File(...),
     current_user: dict = Depends(get_current_user),
 ):
-    """Stream NDJSON metadata and independently playable WAV segments."""
+    """Stream NDJSON metadata and independently playable audio segments."""
 
     user_id = current_user.get("_id")
 
@@ -292,11 +314,14 @@ async def stream_voice_message(
         len(audio_data),
     )
 
-    history_result = await conversation_repository.get_messages(
-        conversation_id=conversation_id,
-        user_id=user_id,
-        skip=0,
-        limit=50,
+    history_result, remaining_seconds = await asyncio.gather(
+        conversation_repository.get_messages(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            skip=0,
+            limit=50,
+        ),
+        ensure_daily_voice_available(user_id),
     )
 
     if history_result is None:
@@ -317,29 +342,17 @@ async def stream_voice_message(
         and item.get("content")
     ]
 
-    await ensure_daily_voice_available(user_id)
-
     async def event_stream():
-        transcript_saved = False
         usage_session_id: str | None = None
+        last_remaining = remaining_seconds
 
         try:
-            await ensure_daily_voice_available(user_id)
             usage_session_id = (
                 await conversation_repository.start_daily_voice_session(
                     user_id=user_id,
                     conversation_id=conversation_id,
                 )
             )
-            try:
-                await ensure_daily_voice_available(user_id)
-            except HTTPException:
-                await conversation_repository.end_daily_voice_session(
-                    user_id=user_id,
-                    session_id=usage_session_id,
-                )
-                usage_session_id = None
-                raise
 
             async for event in stream_voice_turn(
                 audio_data=audio_data,
@@ -347,53 +360,49 @@ async def stream_voice_message(
                 content_type=content_type,
                 conversation_history=history,
                 user_id=user_id,
+                audio_output_format="mp3",
             ):
                 event_type = event.get("type")
 
                 if event_type == "metadata":
-                    saved = await conversation_repository.add_message(
-                        conversation_id=conversation_id,
-                        user_id=user_id,
-                        role="user",
-                        content=event["transcript"],
+                    _fire_and_forget(
+                        conversation_repository.add_message(
+                            conversation_id=conversation_id,
+                            user_id=user_id,
+                            role="user",
+                            content=event["transcript"],
+                        ),
+                        name="mizu-save-user-transcript",
                     )
-
-                    if saved is None:
-                        raise RuntimeError(
-                            "Unable to persist user transcript."
-                        )
-
-                    transcript_saved = True
 
                 elif event_type == "complete":
-                    saved = await conversation_repository.add_message(
-                        conversation_id=conversation_id,
-                        user_id=user_id,
-                        role="assistant",
-                        content=event["reply"],
+                    _fire_and_forget(
+                        conversation_repository.add_message(
+                            conversation_id=conversation_id,
+                            user_id=user_id,
+                            role="assistant",
+                            content=event["reply"],
+                        ),
+                        name="mizu-save-assistant-reply",
                     )
-
-                    if saved is None:
-                        raise RuntimeError(
-                            "Unable to persist assistant response."
-                        )
-                    if usage_session_id is None:
-                        raise RuntimeError(
-                            "Daily voice usage session was not started."
-                        )
-                    await conversation_repository.end_daily_voice_session(
-                        user_id=user_id,
-                        session_id=usage_session_id,
-                    )
+                    session_to_close = usage_session_id
                     usage_session_id = None
-                    _, remaining_seconds = (
-                        await conversation_repository.get_daily_usage_status(
-                            user_id
-                        )
+
+                    async def _close_and_refresh() -> None:
+                        if session_to_close is not None:
+                            with contextlib.suppress(Exception):
+                                await conversation_repository.end_daily_voice_session(
+                                    user_id=user_id,
+                                    session_id=session_to_close,
+                                )
+
+                    _fire_and_forget(
+                        _close_and_refresh(),
+                        name="mizu-close-voice-session",
                     )
                     event = {
                         **event,
-                        "remaining_seconds": remaining_seconds,
+                        "remaining_seconds": last_remaining,
                     }
 
                 elif event_type == "audio":
@@ -419,7 +428,6 @@ async def stream_voice_message(
                     {
                         "type": "error",
                         "message": str(exc.detail),
-                        "transcript_saved": transcript_saved,
                     },
                     separators=(",", ":"),
                 )
@@ -436,7 +444,6 @@ async def stream_voice_message(
                 "message": (
                     "Mizu could not complete the voice response."
                 ),
-                "transcript_saved": transcript_saved,
             }
 
             yield (
@@ -449,10 +456,11 @@ async def stream_voice_message(
 
         finally:
             if usage_session_id is not None:
-                await conversation_repository.end_daily_voice_session(
-                    user_id=user_id,
-                    session_id=usage_session_id,
-                )
+                with contextlib.suppress(Exception):
+                    await conversation_repository.end_daily_voice_session(
+                        user_id=user_id,
+                        session_id=usage_session_id,
+                    )
 
     return StreamingResponse(
         event_stream(),

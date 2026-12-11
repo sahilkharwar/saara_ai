@@ -5,7 +5,7 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
+import time
 import unicodedata
 from pathlib import Path
 from typing import Literal
@@ -26,6 +26,7 @@ REQUIRED_VOICE_GENDER = "Female"
 
 MAX_INPUT_LENGTH = 450
 EDGE_TTS_TIMEOUT_SECONDS = 25
+EDGE_TTS_MAX_CONCURRENCY = 3
 
 CARTESIA_TTS_BYTES_URL = "https://api.cartesia.ai/tts/bytes"
 CARTESIA_API_VERSION = "2026-08-14"
@@ -37,7 +38,7 @@ EDGE_VOLUME = "+0%"
 AUDIO_VOLUME = 1.15
 AUDIO_PEAK_LIMIT = 0.95
 
-_edge_tts_lock = asyncio.Lock()
+_edge_tts_semaphore = asyncio.Semaphore(EDGE_TTS_MAX_CONCURRENCY)
 _cartesia_client: httpx.AsyncClient | None = None
 
 
@@ -198,28 +199,35 @@ def get_hindi_voice_candidates() -> list[str]:
 _ALLOWED_PUNCTUATION = {
     ".", ",", "?", "!", ";", ":", "\u0964", "'", "\u2019"
 }
+_MARKDOWN_OR_HTML_HINT = re.compile(
+    r"[`*_~<>|#\[\]]|https?://|www\.|\.{2,}|[\u2014\u2013]"
+)
 
 
 def prepare_speech_text(text: str) -> str:
     if not isinstance(text, str):
         raise ValueError("Speech text must be a string.")
     text = unicodedata.normalize("NFC", text)
-    text = re.sub(r"```[\s\S]*?```", " ", text).replace("```", " ")
-    text = re.sub(r"`[^`]*`", " ", text)
-    text = re.sub(r"(?:https?://|www\.)\S+", " ", text, flags=re.IGNORECASE)
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    text = re.sub(r"<[^>]*>", " ", text)
-    text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.MULTILINE)
-    text = re.sub(r"^\s*[-+*]\s+", "", text, flags=re.MULTILINE)
-    text = re.sub(r"[*_~>|]+", " ", text)
-    text = re.sub(r"\.{2,}|[\u2014\u2013]+", ", ", text)
+    if _MARKDOWN_OR_HTML_HINT.search(text):
+        text = re.sub(r"```[\s\S]*?```", " ", text).replace("```", " ")
+        text = re.sub(r"`[^`]*`", " ", text)
+        text = re.sub(r"(?:https?://|www\.)\S+", " ", text, flags=re.IGNORECASE)
+        text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+        text = re.sub(r"<[^>]*>", " ", text)
+        text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.MULTILINE)
+        text = re.sub(r"^\s*[-+*]\s+", "", text, flags=re.MULTILINE)
+        text = re.sub(r"[*_~>|]+", " ", text)
+        text = re.sub(r"\.{2,}|[\u2014\u2013]+", ", ", text)
+
     text = re.sub(r"(?i)\b(?:undefined|null|none|nan)\b", " ", text)
-    text = (
-        text.replace("\u20b9", " \u0930\u0941\u092a\u092f\u0947 ")
-        .replace("$", " dollars ")
-        .replace("\u20ac", " euros ")
-        .replace("\u00a3", " pounds ")
-    )
+    if any(sym in text for sym in ("\u20b9", "$", "\u20ac", "\u00a3")):
+        text = (
+            text.replace("\u20b9", " \u0930\u0941\u092a\u092f\u0947 ")
+            .replace("$", " dollars ")
+            .replace("\u20ac", " euros ")
+            .replace("\u00a3", " pounds ")
+        )
+
     cleaned = []
     for char in text:
         category = unicodedata.category(char)
@@ -245,7 +253,7 @@ def prepare_speech_text(text: str) -> str:
 def validate_wav(audio_data: bytes) -> bytes:
     if not audio_data or len(audio_data) < 44:
         raise RuntimeError("Generated audio is empty or incomplete.")
-    if audio_data[:4] != b"RIFF" or audio_data[8:12] != b"WAVE":
+    if audio_data[:4] != b"RIFF" or audio_data != b"WAVE":
         raise RuntimeError("Generated audio has an invalid WAV header.")
     return audio_data
 
@@ -253,22 +261,24 @@ def validate_wav(audio_data: bytes) -> bytes:
 def _run_ffmpeg(audio_data: bytes) -> bytes:
     ffmpeg = _get_ffmpeg_path()
     audio_filter = f"volume={AUDIO_VOLUME},alimiter=limit={AUDIO_PEAK_LIMIT}"
-    with tempfile.TemporaryDirectory(prefix="mizu_tts_") as tmp_dir:
-        out_wav = Path(tmp_dir) / "out.wav"
-        command = [
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-            "-i", "pipe:0", "-map_metadata", "-1", "-vn",
-            "-af", audio_filter, "-acodec", "pcm_s16le",
-            str(out_wav),
-        ]
-        process = subprocess.run(
-            command, input=audio_data, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=30, check=False,
-        )
-        if process.returncode != 0:
-            error = process.stderr.decode("utf-8", errors="replace")
-            raise RuntimeError(f"FFmpeg audio processing failed: {error}")
-        return validate_wav(out_wav.read_bytes())
+    command = [
+        ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", "pipe:0", "-map_metadata", "-1", "-vn",
+        "-af", audio_filter, "-acodec", "pcm_s16le",
+        "-f", "wav", "pipe:1",
+    ]
+    process = subprocess.run(
+        command,
+        input=audio_data,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        check=False,
+    )
+    if process.returncode != 0:
+        error = process.stderr.decode("utf-8", errors="replace")
+        raise RuntimeError(f"FFmpeg audio processing failed: {error}")
+    return validate_wav(process.stdout)
 
 
 async def convert_mp3_to_wav(mp3_audio: bytes) -> bytes:
@@ -408,7 +418,7 @@ async def generate_cartesia_speech(
 
 
 async def _synthesize_with_voice(text: str, voice: str) -> bytes:
-    async with _edge_tts_lock:
+    async with _edge_tts_semaphore:
         communicator = edge_tts.Communicate(
             text=text, voice=voice, rate=EDGE_RATE,
             volume=EDGE_VOLUME, pitch=EDGE_PITCH,
@@ -450,14 +460,37 @@ async def generate_edge_speech(
         )
 
     failures: list[str] = []
+    t0 = time.perf_counter()
     try:
         mp3_audio = await _synthesize_with_voice(
             text=text,
             voice=selected_voice,
         )
+        edge_ms = (time.perf_counter() - t0) * 1000.0
         if output_format == "mp3":
+            logger.info(
+                "Edge TTS synthesized segment. language=%s voice=%s chars=%d format=mp3 edge_ms=%.1f",
+                selected_language,
+                selected_voice,
+                len(text),
+                edge_ms,
+            )
             return mp3_audio
-        return await convert_mp3_to_wav(mp3_audio)
+
+        t_ff = time.perf_counter()
+        wav_audio = await convert_mp3_to_wav(mp3_audio)
+        ffmpeg_ms = (time.perf_counter() - t_ff) * 1000.0
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        logger.info(
+            "Edge TTS synthesized segment. language=%s voice=%s chars=%d format=wav edge_ms=%.1f ffmpeg_ms=%.1f total_ms=%.1f",
+            selected_language,
+            selected_voice,
+            len(text),
+            edge_ms,
+            ffmpeg_ms,
+            total_ms,
+        )
+        return wav_audio
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -493,9 +526,26 @@ async def generate_speech(
     if selected_language not in {"en", "hi", "hinglish"}:
         selected_language = detect_language(text)
 
-    if (settings.cartesia_api_key or "").strip():
-        # Fail closed for a missing language voice instead of silently using
-        # a different Cartesia identity or provider.
+    provider = (
+        os.getenv("TTS_PROVIDER")
+        or getattr(settings, "tts_provider", None)
+        or "edge"
+    ).strip().lower()
+
+    if provider == "edge":
+        resolved_voice = _resolve_edge_voice(selected_language)
+        if voice and voice.strip() == resolved_voice:
+            resolved_voice = _resolve_edge_voice(selected_language, voice)
+        return await generate_edge_speech(
+            text=text,
+            voice=resolved_voice,
+            language=selected_language,
+            output_format=output_format,
+        )
+
+    if provider == "cartesia":
+        if not (settings.cartesia_api_key or "").strip():
+            raise RuntimeError("Cartesia API key is not configured.")
         _resolve_cartesia_voice_and_language(selected_language, voice)
         try:
             return await generate_cartesia_speech(
@@ -524,22 +574,11 @@ async def generate_speech(
                 edge_voice,
                 type(error).__name__,
             )
-    else:
-        if not settings.cartesia_fallback_enabled:
-            raise RuntimeError(
-                "Cartesia is not configured and the Edge TTS fallback is disabled."
+            return await generate_edge_speech(
+                text=text,
+                voice=edge_voice,
+                language=selected_language,
+                output_format=output_format,
             )
-        edge_voice = _resolve_edge_voice(selected_language, voice)
-        logger.warning(
-            "Cartesia is not configured; using explicitly enabled Edge "
-            "fallback. language=%s voice=%s",
-            selected_language,
-            edge_voice,
-        )
 
-    return await generate_edge_speech(
-        text=text,
-        voice=edge_voice,
-        language=selected_language,
-        output_format=output_format,
-    )
+    raise ValueError(f"Unsupported TTS provider: {provider}")

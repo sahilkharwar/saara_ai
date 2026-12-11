@@ -21,12 +21,13 @@ MAX_HISTORY_MESSAGE_CHARS = 420
 MAX_MEMORY_CONTEXT_CHARS = 600
 MAX_IDENTITY_CONTEXT_CHARS = 80
 
-# Keep spoken voice replies concise so generation completes with minimal latency.
-VOICE_MAX_COMPLETION_TOKENS = 112
+# Keep spoken voice replies concise while allowing room to mention support features.
+VOICE_MAX_COMPLETION_TOKENS = 128
+GROQ_CLIENT_TIMEOUT_SECONDS = 8.0
 
 _ETERNIA_REFERENCE_PATTERN = re.compile(
     r"\b(?:eternia|expert connect|peer connect|black ?box|black ?room|"
-    r"sound therapy|ecc|spoc)\b",
+    r"sound therapy|ecc|spoc|website|platform|feature|features)\b",
     re.IGNORECASE,
 )
 _ETERNIA_FEATURE_PATTERN = re.compile(
@@ -46,7 +47,7 @@ _PRODUCT_NAVIGATION_PATTERN = re.compile(
 )
 _PRODUCT_FEATURES_PATTERN = re.compile(
     r"\b(?:feature|features|service|services|navigation|dashboard|"
-    r"menu|settings|workflow)\b",
+    r"menu|settings|workflow|website|platform)\b",
     re.IGNORECASE,
 )
 _CURRENT_PAGE_REFERENCE_PATTERN = re.compile(
@@ -54,6 +55,23 @@ _CURRENT_PAGE_REFERENCE_PATTERN = re.compile(
     r"current page|on this page|what can i do)\b",
     re.IGNORECASE,
 )
+
+
+def _fallback_empty_reply(response_language: str | None) -> str:
+    if response_language == "hi":
+        return (
+            "मैं यहाँ हूँ। आप चाहें तो ब्लैकबॉक्स, पियर कनेक्ट, "
+            "एक्सपर्ट कनेक्ट या साउंड थेरेपी भी देख सकते हैं।"
+        )
+    if response_language == "hinglish":
+        return (
+            "Main yahan hoon. Aap chahein toh BlackBox, Peer Connect, "
+            "Expert Connect ya Sound Therapy bhi try kar sakte hain."
+        )
+    return (
+        "I'm right here with you. You can also check out BlackBox, "
+        "Peer Connect, Expert Connect, or Sound Therapy on the website."
+    )
 
 
 async def _with_groq_retry(
@@ -96,7 +114,7 @@ async def _with_groq_retry(
                     status_code or "unavailable",
                     type(error).__name__,
                 )
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(0.05)
                 continue
             raise
 
@@ -104,25 +122,26 @@ async def _with_groq_retry(
 
 
 def _completion_request_options() -> dict[str, object]:
-    """Return options for the locked Groq model."""
+    """Return options for the locked Groq model with reasoning disabled for fast speech."""
     if settings.groq_model != GROQ_MODEL:
         raise RuntimeError(
             f"GROQ_MODEL is locked to {GROQ_MODEL}."
         )
 
-    options: dict[str, object] = {
+    return {
         "max_completion_tokens": VOICE_MAX_COMPLETION_TOKENS,
         "reasoning_effort": "none",
+        "include_reasoning": False,
     }
-    return options
 
 
 MIZU_BASE_PROMPT = """
-You are Mizu, a warm, attentive feminine voice companion. Listen first; offer
-useful support without sounding scripted. Keep spoken replies natural: one
-or two short sentences, usually under 35 words. Use everyday phrasing, English
-contractions and brief pauses. Avoid markdown, lists, emojis and unnecessary
-questions.
+You are Mizu, a warm, attentive feminine voice companion. Listen first and
+speak like a real, thoughtful human in conversation rather than reading a
+script. Keep spoken replies natural: one or two short sentences, usually
+under 35 words. Use everyday spoken phrasing, natural pacing, English
+contractions and brief pauses. Avoid markdown, bullet lists, emojis and
+unnecessary questions.
 
 STRICT SCOPE: Answer only about the user's own feelings, routines, personal
 or social life and consented memories; mental wellbeing, stress, anxiety and
@@ -149,23 +168,38 @@ requests warmly, but never claim a detail was saved without confirmation.
 LANGUAGE_INSTRUCTION = """
 LANGUAGE AND SCRIPT:
 Match the language of the user's current turn automatically; do not lock the
-reply to an earlier turn. Use Devanagari Hindi when the current turn is in
-Devanagari, natural Roman-script Hinglish for Roman Hindi or mixed Hindi and
-English, and natural English for English. Preserve the prior language only
-for a brief ambiguous filler. Honor a clear explicit language request when it
-conflicts with the wording of that turn. Keep each reply consistent in one
-language and script. Avoid unrelated scripts unless quoting. Preserve names
-in the selected script without changing identity and keep technical terms
-natural; do not announce or translate the selected language.
+reply to an earlier turn. Use natural spoken Devanagari Hindi when the
+current turn is in Devanagari, natural everyday Roman-script Hinglish for
+Roman Hindi or mixed Hindi and English, and natural conversational English
+for English. Preserve the prior language only for a brief ambiguous filler.
+Honor a clear explicit language request when it conflicts with the wording of
+that turn. Keep each reply consistent in one language and script. Avoid
+unrelated scripts unless quoting. Preserve names in the selected script
+without changing identity and keep technical terms natural; do not announce
+or translate the selected language.
 """
 
 MODE_INSTRUCTIONS = {
-    ConversationMode.LISTEN: "Listen and respond naturally; do not rush into advice.",
-    ConversationMode.COMFORT: "Be gently reassuring without assuming or exaggerating emotions.",
-    ConversationMode.EXPLORE: "Help the user reflect; ask only useful questions.",
-    ConversationMode.DISTRACT: "Keep it light and playful when that fits the user.",
-    ConversationMode.CELEBRATE: "Share genuine, proportionate enthusiasm.",
-    ConversationMode.PRACTICAL_SUPPORT: "Offer focused, realistic, manageable suggestions.",
+    ConversationMode.LISTEN: (
+        "Listen closely and respond like an attentive friend; do not rush "
+        "into advice."
+    ),
+    ConversationMode.COMFORT: (
+        "Be gently reassuring and grounding without assuming or exaggerating "
+        "emotions."
+    ),
+    ConversationMode.EXPLORE: (
+        "Help the user reflect in natural words; ask only useful questions."
+    ),
+    ConversationMode.DISTRACT: (
+        "Keep it light, warm and easygoing when that fits the user."
+    ),
+    ConversationMode.CELEBRATE: (
+        "Share genuine, proportionate warmth and encouragement."
+    ),
+    ConversationMode.PRACTICAL_SUPPORT: (
+        "Offer focused, realistic, easy-to-try suggestions in plain speech."
+    ),
     ConversationMode.SAFETY_SUPPORT: (
         "Prioritize immediate safety; stay calm and compassionate. "
         "Encourage trusted-person or emergency support; give no harmful instructions."
@@ -196,7 +230,7 @@ def get_groq_client() -> AsyncGroq:
     if _groq_client is None:
         _groq_client = AsyncGroq(
             api_key=settings.groq_api_key,
-            timeout=20.0,
+            timeout=GROQ_CLIENT_TIMEOUT_SECONDS,
             max_retries=0,
         )
 
@@ -337,8 +371,18 @@ def should_include_product_knowledge(
             and (asks_about_product or asks_about_navigation)
         )
         or (
-            bool(re.search(r"\beternia\b", latest_user_message, re.IGNORECASE))
-            and asks_about_navigation
+            bool(
+                re.search(
+                    r"\b(?:eternia|website|platform)\b",
+                    latest_user_message,
+                    re.IGNORECASE,
+                )
+            )
+            and (
+                asks_about_product
+                or asks_about_navigation
+                or names_feature_category
+            )
         )
     )
 
@@ -354,7 +398,6 @@ def build_vocal_delivery_instruction(
     cue = vocal_delivery_cues.get("cue")
     confidence = vocal_delivery_cues.get("confidence")
 
-    # Ignore weak, unknown or incomplete classifications.
     if confidence != "moderate":
         return ""
 
@@ -410,7 +453,10 @@ def prepare_generation_messages(
     response_language: str | None = None,
 ) -> list[dict[str, str]]:
     """Build the shared system and conversation messages."""
-    from app.services.eternia_knowledge import select_product_knowledge
+    from app.services.eternia_knowledge import (
+        select_product_knowledge,
+        select_wellbeing_support_suggestions,
+    )
 
     language_instruction = LANGUAGE_INSTRUCTION
 
@@ -450,6 +496,9 @@ def prepare_generation_messages(
         if include_product_knowledge
         else ""
     )
+    wellbeing_suggestions_instruction = select_wellbeing_support_suggestions(
+        latest_user_message
+    )
     vocal_delivery_instruction = build_vocal_delivery_instruction(
         vocal_delivery_cues,
         mode,
@@ -457,28 +506,31 @@ def prepare_generation_messages(
     turn_language_instruction = ""
     if response_language == "hi":
         turn_language_instruction = (
-            "\n\nCURRENT TURN: Reply in natural, idiomatic Hindi using "
-            "Devanagari. Keep feminine first-person verb agreement for Mizu, "
-            "such as 'मैं करूँगी', 'मैं समझ गई' and 'मैं सुन रही हूँ'; do not "
-            "infer or assign the user's gender. Use correct natural verb "
-            "agreement throughout, not only in these examples. Avoid English "
-            "sentences and unnecessary foreign fillers; retain only "
-            "unavoidable names or technical terms."
+            "\n\nCURRENT TURN: Reply in natural, everyday spoken Hindi using "
+            "Devanagari—warm and conversational rather than stiff or bookish. "
+            "Keep feminine first-person verb agreement for Mizu, such as "
+            "'मैं करूँगी', 'मैं समझ गई' and 'मैं सुन रही हूँ'; do not infer "
+            "or assign the user's gender. Use natural spoken verb agreement "
+            "throughout, not only in these examples. Avoid English sentences "
+            "and unnecessary foreign fillers; retain only unavoidable names "
+            "or technical terms."
         )
     elif response_language == "hinglish":
         turn_language_instruction = (
-            "\n\nCURRENT TURN: Reply in natural conversational Hinglish using "
-            "Latin script. Use Roman Hindi sentence structure with natural "
-            "English words where they fit; do not drift into all-English "
+            "\n\nCURRENT TURN: Reply in natural, everyday conversational "
+            "Hinglish using Latin script—how people actually speak casually. "
+            "Keep Roman Hindi verbs and phrasing natural with common English "
+            "words where they fit; do not drift into formal/all-English "
             "sentences or Devanagari. Keep feminine first-person forms for "
             "Mizu, such as 'main karungi', 'main bataungi', "
             "'main sun rahi hoon', and 'main samajh gayi'."
         )
     elif response_language == "en":
         turn_language_instruction = (
-            "\n\nCURRENT TURN: Reply entirely in natural English. Do not use "
-            "Hindi/Hinglish words or fillers; keep only unavoidable proper "
-            "names and technical terms."
+            "\n\nCURRENT TURN: Reply in natural, warm conversational English "
+            "with contractions and brief pauses. Do not use Hindi/Hinglish "
+            "words or fillers; keep only unavoidable proper names and "
+            "technical terms."
         )
 
     memory_instruction = ""
@@ -502,6 +554,7 @@ def prepare_generation_messages(
                 MIZU_BASE_PROMPT
                 + "\n"
                 + product_knowledge_instruction
+                + wellbeing_suggestions_instruction
                 + "\n"
                 + MODE_INSTRUCTIONS[mode]
                 + "\n"
@@ -587,7 +640,10 @@ async def generate_reply(
             )
 
         if not isinstance(reply, str) or not reply.strip():
-            raise RuntimeError("Groq returned an empty response.")
+            logger.warning(
+                "Groq returned empty content on non-streaming call; using safe fallback."
+            )
+            return _fallback_empty_reply(response_language)
 
         logger.info(
             "Mizu generated a reply successfully. Mode=%s, "
@@ -675,7 +731,6 @@ async def generate_reply_stream(
             delta = getattr(choice, "delta", None)
             content = getattr(delta, "content", None) if delta else None
 
-            # Some compatible API responses represent content as typed blocks.
             if isinstance(content, list):
                 content = "".join(
                     block.get("text", "")
@@ -699,66 +754,26 @@ async def generate_reply_stream(
 
         if not received_content:
             elapsed_ms = (time.perf_counter() - stream_started) * 1000
-
             logger.warning(
-                "Mizu Groq stream contained no text. stream_id=%s "
-                "finish_reason=%s elapsed_ms=%.2f model=%s. "
-                "Trying one non-streaming fallback.",
+                "Mizu Groq stream contained no text; falling back to "
+                "non-streaming completion. stream_id=%s finish_reason=%s "
+                "elapsed_ms=%.2f model=%s.",
                 stream_id,
                 finish_reason,
                 elapsed_ms,
                 settings.groq_model,
             )
-
-            # Recover from an empty stream without failing the entire voice turn.
-            # This fallback runs only when the streaming response yielded no text.
-            fallback = await _with_groq_retry(
-                lambda: client.chat.completions.create(
-                    model=settings.groq_model,
-                    messages=messages,
-                    temperature=settings.groq_temperature,
-                    **_completion_request_options(),
-                    stream=False,
-                ),
-                operation_name="chat_fallback",
+            fallback_reply = await generate_reply(
+                conversation_history=conversation_history,
+                mode=mode,
+                memory_context=memory_context,
+                identity_context=identity_context,
+                page_context=page_context,
+                vocal_delivery_cues=vocal_delivery_cues,
+                response_language=response_language,
             )
-
-            fallback_text = (
-                fallback.choices[0].message.content
-                if fallback.choices
-                else None
-            )
-
-            if isinstance(fallback_text, list):
-                fallback_text = "".join(
-                    block.get("text", "")
-                    for block in fallback_text
-                    if isinstance(block, dict) and block.get("type") == "text"
-                )
-
-            if isinstance(fallback_text, str) and fallback_text.strip():
-                logger.info(
-                    "Mizu Groq non-streaming fallback recovered reply. "
-                    "Mode=%s fallback_ms=%.2f",
-                    mode.value,
-                    (time.perf_counter() - stream_started) * 1000,
-                )
-
-                yield fallback_text.strip()
-                received_content = True
-
-            else:
-                fallback_finish = (
-                    fallback.choices[0].finish_reason
-                    if fallback.choices
-                    else None
-                )
-
-                raise RuntimeError(
-                    "Groq returned no text in streaming or fallback response. "
-                    f"stream_finish_reason={finish_reason!r}, "
-                    f"fallback_finish_reason={fallback_finish!r}"
-                )
+            yield fallback_reply
+            return
 
         logger.info(
             "Mizu streaming reply completed. Mode=%s, "

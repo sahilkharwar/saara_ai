@@ -1,4 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { useAuth } from "../auth/AuthContext";
 import {
   createConversation,
@@ -40,7 +45,6 @@ const DAILY_VOICE_LIMIT_MESSAGE =
 
 function getSupportedAudioType(): string {
   if (typeof MediaRecorder === "undefined") return "";
-
   return (
     AUDIO_TYPES.find((type) => MediaRecorder.isTypeSupported(type)) ?? ""
   );
@@ -65,8 +69,8 @@ export default function CompanionDashboard() {
   const [error, setError] = useState("");
   const [isInitializing, setIsInitializing] = useState(true);
   const [isSessionActive, setIsSessionActive] = useState(false);
-  const [isRecording, setIsRecording] = useState(false);
-  const [isCompact, setIsCompact] = useState(false);
+  const [, setIsRecording] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
   const screenRef = useRef<HTMLElement | null>(null);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
   const [isLoadingDailyUsage, setIsLoadingDailyUsage] = useState(true);
@@ -76,17 +80,27 @@ export default function CompanionDashboard() {
     const screen = screenRef.current;
     if (!screen) return;
 
-    const frame = window.requestAnimationFrame(() => {
+    const emitBounds = () => {
       const { width, height } = screen.getBoundingClientRect();
       notifyEterniaWidgetState({
-        compact: isCompact,
-        width,
-        height,
+        compact: !isExpanded,
+        width: Math.round(width),
+        height: Math.round(height),
       });
-    });
+    };
 
-    return () => window.cancelAnimationFrame(frame);
-  }, [isCompact]);
+    const frame = window.requestAnimationFrame(emitBounds);
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => emitBounds())
+        : null;
+    observer?.observe(screen);
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [isExpanded]);
 
   useEffect(() => {
     let cancelled = false;
@@ -105,7 +119,6 @@ export default function CompanionDashboard() {
       try {
         const usage = await getDailyVoiceUsage();
         if (cancelled) return;
-
         setIsSessionExpired(usage.is_limit_reached);
       } catch (loadError) {
         console.error("Unable to load daily Mizu voice usage:", loadError);
@@ -179,7 +192,6 @@ export default function CompanionDashboard() {
 
   const displayName = user?.display_name || "there";
 
-  // Check whether this user has already completed onboarding.
   useEffect(() => {
     if (!user?.id) {
       setShowOnboarding(false);
@@ -187,21 +199,14 @@ export default function CompanionDashboard() {
     }
 
     try {
-      const saved = localStorage.getItem(
-        `saara_onboarding_${user.id}`,
-      );
-
-      const completed = saved
-        ? JSON.parse(saved)?.completed === true
-        : false;
-
+      const saved = localStorage.getItem(`saara_onboarding_${user.id}`);
+      const completed = saved ? JSON.parse(saved)?.completed === true : false;
       setShowOnboarding(!completed);
     } catch {
       setShowOnboarding(true);
     }
   }, [user?.id]);
 
-  // Load the server-side memory consent decision for this account.
   useEffect(() => {
     let cancelled = false;
 
@@ -220,7 +225,6 @@ export default function CompanionDashboard() {
       })
       .catch((loadError) => {
         console.error("Unable to load Mizu memory consent:", loadError);
-
         if (!cancelled) {
           setError(
             "Memory privacy settings could not be loaded. Voice chat remains available.",
@@ -260,9 +264,7 @@ export default function CompanionDashboard() {
         }
 
         const conversation = await initialization.promise;
-
         if (!mountedRef.current) return;
-
         setConversationId(conversation.id);
       } catch (err) {
         if (
@@ -274,9 +276,7 @@ export default function CompanionDashboard() {
 
         if (mountedRef.current) {
           setError(
-            err instanceof Error
-              ? err.message
-              : "Unable to initialize Mizu.",
+            err instanceof Error ? err.message : "Unable to initialize Mizu.",
           );
         }
       } finally {
@@ -334,7 +334,7 @@ export default function CompanionDashboard() {
       }
       playbackContextRef.current = null;
     };
-  }, []);
+  }, [user?.id]);
 
   function clearInactivityTimer() {
     if (inactivityTimerRef.current !== null) {
@@ -343,8 +343,6 @@ export default function CompanionDashboard() {
     }
   }
 
-  // Mizu stays active until the user explicitly closes the voice session.
-  // Keep this helper so existing recording flow calls remain simple.
   function scheduleInactivityTimer() {
     clearInactivityTimer();
   }
@@ -473,7 +471,6 @@ export default function CompanionDashboard() {
       return;
     }
 
-    // Ignore audio chunks that were already being decoded when interruption began.
     interruptingRef.current = true;
     playbackGenerationRef.current += 1;
     playbackActiveRef.current = false;
@@ -499,12 +496,10 @@ export default function CompanionDashboard() {
 
     if (liveSession) {
       const interruptSent = liveSession.interrupt();
-
       if (!interruptSent) {
         interruptingRef.current = false;
       }
     } else {
-      // The HTTP fallback is cancelled through its AbortController.
       streamAbortControllerRef.current?.abort();
       streamAbortControllerRef.current = null;
       interruptingRef.current = false;
@@ -521,7 +516,6 @@ export default function CompanionDashboard() {
       return;
     }
 
-    // Recording is allowed during playback, but not while Mizu is only thinking.
     if (busyRef.current && !playbackActiveRef.current) {
       return;
     }
@@ -551,11 +545,9 @@ export default function CompanionDashboard() {
 
         if (nextSize > MAX_AUDIO_SIZE_BYTES) {
           recordingLimitReachedRef.current = true;
-
           if (recorder.state === "recording") {
             recorder.stop();
           }
-
           return;
         }
 
@@ -625,7 +617,6 @@ export default function CompanionDashboard() {
           ? err.message
           : "Unable to start audio recording.",
       );
-
       setMizuState("listening");
       scheduleInactivityTimer();
     }
@@ -633,7 +624,6 @@ export default function CompanionDashboard() {
 
   function monitorVoiceActivity() {
     const analyser = analyserRef.current;
-
     if (!analyser || !sessionActiveRef.current) return;
 
     const buffer = new Float32Array(analyser.fftSize);
@@ -644,8 +634,6 @@ export default function CompanionDashboard() {
       const canListenForBargeIn =
         busyRef.current && playbackActiveRef.current;
 
-      // Keep the analyser running while Mizu is speaking.
-      // Do not start recording while she is only thinking.
       if (busyRef.current && !canListenForBargeIn) {
         speechStartRef.current = null;
         speechPauseStartRef.current = null;
@@ -663,7 +651,6 @@ export default function CompanionDashboard() {
       analyser.getFloatTimeDomainData(buffer);
 
       let sum = 0;
-
       for (let i = 0; i < buffer.length; i++) {
         sum += buffer[i] * buffer[i];
       }
@@ -724,7 +711,6 @@ export default function CompanionDashboard() {
           }
         }
       } else if (rms > SPEECH_THRESHOLD) {
-        // Normal user turns keep the original lower threshold and fast start.
         speechStartRef.current = null;
         speechPauseStartRef.current = null;
         if (bargeInCandidateRef.current) {
@@ -755,9 +741,7 @@ export default function CompanionDashboard() {
             silenceStartRef.current = now;
           }
 
-          if (
-            now - silenceStartRef.current >= SPEECH_END_SILENCE_MS
-          ) {
+          if (now - silenceStartRef.current >= SPEECH_END_SILENCE_MS) {
             const recorder = recorderRef.current;
             const endpointMs = now - silenceStartRef.current;
 
@@ -853,7 +837,6 @@ export default function CompanionDashboard() {
       analyser.smoothingTimeConstant = 0.2;
 
       source.connect(analyser);
-
       analyserRef.current = analyser;
 
       sessionActiveRef.current = true;
@@ -869,9 +852,7 @@ export default function CompanionDashboard() {
       monitorVoiceActivity();
     } catch (err) {
       releaseMicrophone();
-
       setMizuState("idle");
-
       setError(
         err instanceof Error
           ? err.message
@@ -992,7 +973,7 @@ export default function CompanionDashboard() {
           `Mizu voice client first_audio_playback_ms=${
             turnStartedAt === null ? "unknown" : (now - turnStartedAt).toFixed(2)
           } decode_and_schedule_ms=${(now - playbackStartedAt).toFixed(2)} ` +
-          `audio_bytes=${audio.byteLength}`,
+            `audio_bytes=${audio.byteLength}`,
         );
       }
     } catch (err) {
@@ -1071,7 +1052,7 @@ export default function CompanionDashboard() {
                   stopVoiceSession(
                     typeof message.detail === "string"
                       ? message.detail
-                      : "Your 4-hour daily chat limit with Mizu has ended. Come back tomorrow to continue.",
+                      : DAILY_VOICE_LIMIT_MESSAGE,
                   );
                   return;
                 }
@@ -1083,9 +1064,7 @@ export default function CompanionDashboard() {
                 if (message.type === "turn_complete") {
                   if (message.remaining_seconds === 0) {
                     setIsSessionExpired(true);
-                    stopVoiceSession(
-                      DAILY_VOICE_LIMIT_MESSAGE,
-                    );
+                    stopVoiceSession(DAILY_VOICE_LIMIT_MESSAGE);
                   }
                   playbackStreamCompleteRef.current = true;
                   finishProgressivePlayback();
@@ -1156,9 +1135,7 @@ export default function CompanionDashboard() {
               if (event.type === "complete") {
                 if (event.remaining_seconds === 0) {
                   setIsSessionExpired(true);
-                  stopVoiceSession(
-                    DAILY_VOICE_LIMIT_MESSAGE,
-                  );
+                  stopVoiceSession(DAILY_VOICE_LIMIT_MESSAGE);
                 }
                 if (!event.audio_available) {
                   const played = await speakWithBrowserFallback(event.reply);
@@ -1186,7 +1163,7 @@ export default function CompanionDashboard() {
                     turnStartedAt === null
                       ? "unknown"
                       : (audioReceivedAt - turnStartedAt).toFixed(2)
-                  } audio_bytes=${Math.floor(event.audio.length * 3 / 4)}`,
+                  } audio_bytes=${Math.floor((event.audio.length * 3) / 4)}`,
                 );
               }
 
@@ -1266,7 +1243,7 @@ export default function CompanionDashboard() {
                     `Mizu voice client first_audio_playback_ms=${
                       turnStartedAt === null ? "unknown" : (now - turnStartedAt).toFixed(2)
                     } decode_and_schedule_ms=${(now - audioReceivedAt).toFixed(2)} ` +
-                    `audio_bytes=${bytes.byteLength}`,
+                      `audio_bytes=${bytes.byteLength}`,
                   );
                 }
               } finally {
@@ -1339,7 +1316,7 @@ export default function CompanionDashboard() {
     speaking: "Mizu is speaking",
   };
   const statusText = isInitializing
-    ? "Preparing your experience"
+    ? "Preparing your space"
     : isLoadingDailyUsage
       ? "Checking daily chat availability"
       : dailyUsageError
@@ -1357,14 +1334,25 @@ export default function CompanionDashboard() {
         ? mizuState === "thinking"
           ? "Give me a moment. I'm thinking."
           : mizuState === "speaking"
-            ? "I'm speaking. You can interrupt me."
-            : "Speak naturally. I'm listening and ready to respond."
-        : "Start a conversation with me. Just speak, and I'll respond.";
+            ? "I'm speaking. You can interrupt me anytime."
+            : "Speak naturally. I'm listening and right here with you."
+        : "Your always-available wellbeing companion for late-night overthinking, emotion, and gentle guidance.";
+
+  const shellStyle: CSSProperties = isExpanded
+    ? {
+        width: "100vw",
+        height: "100vh",
+      }
+    : {
+        width: "min(360px, 100%)",
+        height: "min(540px, 100%)",
+      };
 
   return (
     <main
       ref={screenRef}
-      className={`mizu-screen ${isCompact ? "compact" : "expanded"}`}
+      style={shellStyle}
+      className={`eternia-mizu-shell ${isExpanded ? "expanded" : "compact"} ${mizuState}`}
     >
       {showOnboarding && user && (
         <OnboardingModal
@@ -1373,24 +1361,6 @@ export default function CompanionDashboard() {
           onComplete={() => setShowOnboarding(false)}
         />
       )}
-
-      <button
-        type="button"
-        className="mizu-window-toggle"
-        onClick={() => setIsCompact((current) => !current)}
-        aria-label={isCompact ? "Expand Mizu" : "Minimize Mizu"}
-        title={isCompact ? "Expand Mizu" : "Minimize Mizu"}
-      >
-        {isCompact ? "↗" : "−"}
-      </button>
-
-      <header className="mizu-brand">
-        <div className="mizu-brand-name">
-          MIZU<span>.</span>
-        </div>
-        <div className="mizu-brand-caption">YOUR AI COMPANION</div>
-
-      </header>
 
       {!showOnboarding &&
         memoryConsent &&
@@ -1403,91 +1373,709 @@ export default function CompanionDashboard() {
         )}
 
       <style>{`
-        .mizu-voice-visual {
-          width: min(72vw, 360px);
+        .eternia-mizu-shell {
+          --et-bg-top: #9d8fc7;
+          --et-bg-mid: #e6dff5;
+          --et-bg-bottom: #fbf9ff;
+          --et-card-night: #18112d;
+          --et-ink: #1e1930;
+          --et-ink-muted: #5a5272;
+          --et-gold: #f3c64f;
+          --et-gold-hover: #f7d26d;
+
+          position: relative;
+          width: 100%;
+          height: 100%;
+          min-width: 300px;
+          min-height: 410px;
+          max-width: 100%;
+          max-height: 100%;
+          box-sizing: border-box;
+          font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+          color: var(--et-ink);
+          background:
+            radial-gradient(120% 75% at 50% 0%, rgba(138, 118, 194, 0.55) 0%, rgba(226, 217, 246, 0.55) 48%, rgba(251, 249, 255, 0.98) 100%),
+            linear-gradient(180deg, var(--et-bg-top) 0%, var(--et-bg-mid) 45%, var(--et-bg-bottom) 100%);
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          align-items: center;
+          padding: 0.75rem 0.85rem 0.7rem;
+          border-radius: 22px;
+          border: 1px solid rgba(255, 255, 255, 0.92);
+          box-shadow:
+            0 18px 42px rgba(24, 17, 45, 0.22),
+            0 4px 12px rgba(24, 17, 45, 0.08);
+          overflow: hidden;
+          isolation: isolate;
+          transition: width 0.22s ease, height 0.22s ease, padding 0.22s ease;
+        }
+
+        .eternia-mizu-shell.expanded {
+          position: fixed;
+          inset: 0;
+          z-index: 9999;
+          width: 100vw;
+          height: 100vh;
+          max-width: 100vw;
+          max-height: 100vh;
+          padding: 1.25rem 1.5rem 1.1rem;
+          border-radius: 0;
+          border: none;
+          box-shadow: none;
+        }
+
+        .eternia-mizu-wave {
+          position: absolute;
+          inset: -10% -20% auto -20%;
+          height: 58%;
+          background:
+            radial-gradient(ellipse at 30% 40%, rgba(243, 198, 79, 0.24), transparent 62%),
+            radial-gradient(ellipse at 72% 30%, rgba(167, 139, 250, 0.28), transparent 60%);
+          filter: blur(18px);
+          pointer-events: none;
+          z-index: 0;
+        }
+
+        .eternia-mizu-topbar {
+          position: relative;
+          z-index: 2;
+          width: 100%;
+          max-width: 440px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.4rem;
+          padding: 0.4rem 0.5rem 0.4rem 0.75rem;
+          background: rgba(255, 255, 255, 0.88);
+          backdrop-filter: blur(14px);
+          -webkit-backdrop-filter: blur(14px);
+          border: 1px solid rgba(255, 255, 255, 0.94);
+          border-radius: 999px;
+          box-shadow: 0 8px 24px rgba(46, 28, 92, 0.08);
+          flex-shrink: 0;
+        }
+
+        .eternia-mizu-shell.expanded .eternia-mizu-topbar,
+        .eternia-mizu-shell.expanded .eternia-mizu-card {
+          max-width: 680px;
+        }
+
+        .eternia-mizu-brand {
+          display: inline-flex;
+          align-items: center;
+          gap: 0.42rem;
+          min-width: 0;
+          font-weight: 700;
+          font-size: 0.9rem;
+          letter-spacing: -0.01em;
+          color: var(--et-ink);
+        }
+
+        .eternia-mizu-infinity {
+          width: 22px;
+          height: 22px;
+          flex-shrink: 0;
+          border-radius: 999px;
+          background: linear-gradient(135deg, #241942, #5b3fa6);
+          color: var(--et-gold);
+          display: grid;
+          place-items: center;
+          font-size: 0.78rem;
+          font-weight: 800;
+        }
+
+        .eternia-mizu-brand-sub {
+          font-size: 0.68rem;
+          font-weight: 600;
+          color: var(--et-ink-muted);
+          padding: 0.14rem 0.48rem;
+          border-radius: 999px;
+          background: rgba(139, 104, 199, 0.12);
+          white-space: nowrap;
+        }
+
+        .eternia-mizu-resize-btn {
+          width: 28px;
+          height: 28px;
+          flex-shrink: 0;
+          border-radius: 999px;
+          border: 1px solid rgba(139, 104, 199, 0.22);
+          background: #ffffff;
+          color: var(--et-ink);
+          font-size: 0.85rem;
+          font-weight: 700;
+          line-height: 1;
+          display: grid;
+          place-items: center;
+          cursor: pointer;
+          transition: transform 0.16s ease, background-color 0.16s ease;
+        }
+
+        .eternia-mizu-resize-btn:hover {
+          background: #f4effd;
+          transform: scale(1.05);
+        }
+
+        .eternia-mizu-card {
+          position: relative;
+          z-index: 2;
+          width: 100%;
+          max-width: 440px;
+          flex: 1 1 auto;
+          min-height: 0;
+          margin: 0.55rem 0;
+          padding: 0.85rem 0.85rem 0.9rem;
+          border-radius: 20px;
+          background: rgba(255, 255, 255, 0.9);
+          backdrop-filter: blur(16px);
+          -webkit-backdrop-filter: blur(16px);
+          border: 1px solid rgba(255, 255, 255, 0.96);
+          box-shadow: 0 16px 38px rgba(34, 24, 59, 0.1);
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          align-items: center;
+          text-align: center;
+          overflow-y: auto;
+        }
+
+        .eternia-mizu-shell.expanded .eternia-mizu-card {
+          padding: 1.15rem 1.1rem;
+          border-radius: 24px;
+        }
+
+        .eternia-mizu-eyebrow {
+          display: inline-flex;
+          align-items: center;
+          gap: 0.35rem;
+          padding: 0.24rem 0.65rem;
+          border-radius: 999px;
+          background: #ffffff;
+          border: 1px solid rgba(139, 104, 199, 0.2);
+          font-size: 0.62rem;
+          font-weight: 700;
+          letter-spacing: 0.07em;
+          text-transform: uppercase;
+          color: #4b3f6b;
+          margin-bottom: 0.65rem;
+        }
+
+        .eternia-mizu-eyebrow-spark {
+          color: #e5a91a;
+          font-size: 0.78rem;
+        }
+
+        .eternia-mizu-stage {
+          position: relative;
+          width: clamp(104px, 24vh, 136px);
           aspect-ratio: 1;
           display: grid;
           place-items: center;
+          margin: 0 auto 0.55rem;
+          flex-shrink: 0;
+        }
+
+        .eternia-mizu-shell.expanded .eternia-mizu-stage {
+          width: clamp(132px, 34vw, 176px);
+          margin-bottom: 0.75rem;
+        }
+
+        .eternia-mizu-halo {
+          position: absolute;
+          inset: -7%;
+          border-radius: 50%;
+          border: 1.5px solid rgba(243, 198, 79, 0.45);
+          box-shadow: 0 0 24px rgba(139, 104, 199, 0.26);
+          animation: et-mizu-halo 3.6s ease-in-out infinite;
+          pointer-events: none;
+        }
+
+        .eternia-mizu-halo.second {
+          inset: -14%;
+          border-color: rgba(139, 104, 199, 0.24);
+          animation-delay: 1.4s;
+        }
+
+        .eternia-mizu-shell.listening .eternia-mizu-halo {
+          border-color: rgba(139, 104, 199, 0.7);
+          animation-duration: 1.8s;
+        }
+
+        .eternia-mizu-shell.speaking .eternia-mizu-halo {
+          border-color: rgba(243, 198, 79, 0.88);
+          animation-duration: 1.3s;
+        }
+
+        .eternia-mizu-medallion {
           position: relative;
-          margin: 0 auto 2rem;
-          isolation: isolate;
-        }
-        .mizu-voice-orb {
-          width: 54%;
-          aspect-ratio: 1;
+          width: 100%;
+          height: 100%;
           border-radius: 50%;
+          overflow: hidden;
+          background:
+            radial-gradient(circle at 75% 22%, rgba(243, 198, 79, 0.28) 0%, transparent 32%),
+            radial-gradient(circle at 30% 20%, #372863 0%, #1d1536 58%, #120c24 100%);
+          border: 2.5px solid rgba(255, 255, 255, 0.94);
+          box-shadow: 0 12px 28px rgba(24, 17, 45, 0.26);
+          transition: transform 0.28s ease, box-shadow 0.28s ease;
+        }
+
+        .eternia-mizu-shell.listening .eternia-mizu-medallion {
+          transform: scale(1.03);
+        }
+
+        .eternia-mizu-shell.speaking .eternia-mizu-medallion {
+          transform: scale(1.05);
+          box-shadow:
+            0 14px 32px rgba(24, 17, 45, 0.32),
+            0 0 0 4px rgba(243, 198, 79, 0.32);
+        }
+
+        .eternia-mizu-avatar {
+          width: 100%;
+          height: 100%;
+          display: block;
+          transform-origin: 50% 65%;
+          animation: et-mizu-idle 4.2s ease-in-out infinite;
+        }
+
+        .eternia-mizu-shell.listening .eternia-mizu-avatar {
+          transform: translateY(-2px) rotate(-1.4deg);
+          animation: none;
+        }
+
+        .eternia-mizu-shell.thinking .eternia-mizu-avatar {
+          animation: et-mizu-think 1.7s ease-in-out infinite;
+        }
+
+        .eternia-mizu-shell.speaking .eternia-mizu-avatar {
+          animation: et-mizu-speak-nod 0.56s ease-in-out infinite;
+        }
+
+        .et-mizu-eyes {
+          transform-box: fill-box;
+          transform-origin: center;
+          animation: et-mizu-blink 4.8s infinite;
+        }
+
+        .et-mizu-mouth {
+          transform-box: fill-box;
+          transform-origin: center;
+          transition: transform 0.12s ease;
+        }
+
+        .eternia-mizu-shell.speaking .et-mizu-mouth {
+          animation: et-mizu-lip-loop 0.21s ease-in-out infinite alternate;
+        }
+
+        .et-mizu-star {
+          animation: et-mizu-twinkle 2.8s ease-in-out infinite;
+        }
+
+        .et-mizu-star.s2 {
+          animation-delay: 1.1s;
+        }
+
+        .eternia-mizu-title {
+          margin: 0 0 0.35rem;
+          font-size: 1.12rem;
+          font-weight: 800;
+          letter-spacing: -0.025em;
+          line-height: 1.15;
+          color: var(--et-ink);
+        }
+
+        .eternia-mizu-shell.expanded .eternia-mizu-title {
+          font-size: clamp(1.25rem, 3.6vw, 1.56rem);
+        }
+
+        .eternia-mizu-status-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 0.4rem;
+          padding: 0.24rem 0.7rem;
+          border-radius: 999px;
+          background: #f5f1fc;
+          border: 1px solid rgba(139, 104, 199, 0.22);
+          font-size: 0.74rem;
+          font-weight: 700;
+          color: #3e2f63;
+          margin-bottom: 0.45rem;
+        }
+
+        .eternia-mizu-status-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: #9c8ec4;
+        }
+
+        .eternia-mizu-status-pill.listening .eternia-mizu-status-dot {
+          background: #7c3aed;
+          box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.18);
+        }
+
+        .eternia-mizu-status-pill.thinking .eternia-mizu-status-dot {
+          background: #8b68c7;
+          animation: et-mizu-pulse 1s ease-in-out infinite;
+        }
+
+        .eternia-mizu-status-pill.speaking .eternia-mizu-status-dot {
+          background: #eab308;
+          box-shadow: 0 0 0 4px rgba(243, 198, 79, 0.28);
+        }
+
+        .eternia-mizu-desc {
+          margin: 0 0 0.7rem;
+          max-width: 33ch;
+          font-size: 0.76rem;
+          line-height: 1.45;
+          color: var(--et-ink-muted);
+        }
+
+        .eternia-mizu-shell.expanded .eternia-mizu-desc {
+          font-size: 0.82rem;
+          margin-bottom: 0.85rem;
+        }
+
+        .eternia-mizu-cta {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 0.5rem;
+          min-width: 168px;
+          padding: 0.7rem 1.3rem;
+          border-radius: 999px;
+          border: none;
+          font-family: inherit;
+          font-size: 0.86rem;
+          font-weight: 700;
+          cursor: pointer;
+          transition: transform 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+        }
+
+        .eternia-mizu-cta.speak {
+          background: var(--et-gold);
+          color: #1e1930;
+          box-shadow: 0 8px 20px rgba(243, 198, 79, 0.34);
+        }
+
+        .eternia-mizu-cta.speak:hover:not(:disabled) {
+          background: var(--et-gold-hover);
+          transform: translateY(-1px);
+        }
+
+        .eternia-mizu-cta.stop {
+          background: #241942;
+          color: #ffffff;
+          box-shadow: 0 8px 20px rgba(36, 25, 66, 0.24);
+        }
+
+        .eternia-mizu-cta.stop:hover:not(:disabled) {
+          background: #312358;
+          transform: translateY(-1px);
+        }
+
+        .eternia-mizu-cta:disabled {
+          opacity: 0.55;
+          cursor: not-allowed;
+          box-shadow: none;
+        }
+
+        .eternia-mizu-mic-icon {
+          width: 16px;
+          height: 16px;
+        }
+
+        .eternia-mizu-stop-square {
+          width: 10px;
+          height: 10px;
+          border-radius: 3px;
+          background: var(--et-gold);
+        }
+
+        .eternia-mizu-trust {
+          margin-top: 0.75rem;
+          padding: 0.36rem 0.75rem;
+          border-radius: 999px;
+          background: #ffffff;
+          border: 1px solid rgba(139, 104, 199, 0.18);
+          display: inline-flex;
+          flex-wrap: wrap;
+          justify-content: center;
+          align-items: center;
+          gap: 0.55rem;
+          font-size: 0.66rem;
+          font-weight: 600;
+          color: #463c63;
+        }
+
+        .eternia-mizu-shell.compact .eternia-mizu-trust {
+          display: none;
+        }
+
+        .eternia-mizu-trust-item {
+          display: inline-flex;
+          align-items: center;
+          gap: 0.25rem;
+        }
+
+        .eternia-mizu-error {
+          margin: 0.6rem 0 0;
+          padding: 0.45rem 0.7rem;
+          border-radius: 12px;
+          background: #fef2f2;
+          border: 1px solid #fecaca;
+          color: #991b1b;
+          font-size: 0.74rem;
+          font-weight: 600;
+        }
+
+        .eternia-mizu-footer {
           position: relative;
-          background: radial-gradient(circle at 34% 28%, #ffffff 0%, #f3edff 9%, #c4b5fd 30%, #8b5cf6 54%, #5b21b6 78%, #2e1065 100%);
-          box-shadow: 0 0 30px rgba(124, 58, 237, .24), 0 0 70px rgba(91, 33, 182, .14), inset -15px -18px 30px rgba(46, 16, 101, .24), inset 10px 12px 24px rgba(255,255,255,.72);
-          transition: transform .35s ease, filter .35s ease;
-          animation: mizu-orb-float 5s ease-in-out infinite;
+          z-index: 2;
+          max-width: 100%;
+          box-sizing: border-box;
+          padding: 0.32rem 0.75rem;
+          border-radius: 999px;
+          background: #18112d;
+          color: rgba(255, 255, 255, 0.88);
+          font-size: 0.62rem;
+          font-weight: 700;
+          letter-spacing: 0.06em;
+          text-transform: uppercase;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 0.4rem;
+          text-align: center;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          flex-shrink: 0;
         }
-        .mizu-voice-orb::before, .mizu-voice-orb::after {
-          content: "";
-          position: absolute;
-          inset: -17%;
+
+        .eternia-mizu-footer-dot {
+          width: 6px;
+          height: 6px;
+          flex-shrink: 0;
           border-radius: 50%;
-          border: 1px solid rgba(124, 58, 237, .22);
-          transform: rotateX(68deg) rotateZ(-22deg);
-          animation: mizu-orb-ring 9s linear infinite;
+          background: var(--et-gold);
         }
-        .mizu-voice-orb::after {
-          inset: -29%;
-          border-color: rgba(91, 33, 182, .16);
-          transform: rotateX(68deg) rotateZ(38deg);
-          animation-duration: 13s;
-          animation-direction: reverse;
+
+        @keyframes et-mizu-idle {
+          0%, 100% { transform: translateY(0px); }
+          50% { transform: translateY(-3px); }
         }
-        .mizu-voice-visual.listening .mizu-voice-orb { transform: scale(1.05); filter: saturate(1.12); }
-        .mizu-voice-visual.thinking .mizu-voice-orb { animation-duration: 1.8s; filter: brightness(1.04) saturate(1.15); }
-        .mizu-voice-visual.speaking .mizu-voice-orb { animation-duration: 1.1s; transform: scale(1.09); filter: brightness(1.08) saturate(1.2); }
-        .mizu-voice-orb-core {
-          position: absolute;
-          inset: 19%;
-          border-radius: 50%;
-          background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.92), rgba(221,214,254,.34) 38%, rgba(124,58,237,.08) 72%);
-          filter: blur(2px);
+
+        @keyframes et-mizu-think {
+          0%, 100% { transform: translateY(0px) rotate(0deg); }
+          50% { transform: translateY(-2px) rotate(2deg); }
         }
-        .mizu-voice-ripple {
-          position: absolute;
-          inset: 5%;
-          border-radius: 50%;
-          border: 1px solid rgba(124, 58, 237, .16);
-          animation: mizu-ripple 3.2s ease-out infinite;
+
+        @keyframes et-mizu-speak-nod {
+          0%, 100% { transform: translateY(0px) rotate(0deg); }
+          50% { transform: translateY(-2.5px) rotate(-1.2deg); }
         }
-        .mizu-voice-visual.speaking .mizu-voice-ripple,
-        .mizu-voice-visual.listening .mizu-voice-ripple { animation-duration: 1.5s; }
-        .mizu-voice-ripple:nth-child(2) { animation-delay: 1.6s; }
-        @keyframes mizu-orb-float { 0%,100% { translate: 0 0; } 50% { translate: 0 -9px; } }
-        @keyframes mizu-orb-ring { to { rotate: 360deg; } }
-        @keyframes mizu-ripple { 0% { transform: scale(.72); opacity: .65; } 100% { transform: scale(1.45); opacity: 0; } }
+
+        @keyframes et-mizu-blink {
+          0%, 93%, 100% { transform: scaleY(1); }
+          96.5% { transform: scaleY(0.08); }
+        }
+
+        @keyframes et-mizu-lip-loop {
+          0% { transform: scaleX(0.9) scaleY(0.45); }
+          100% { transform: scaleX(1.16) scaleY(1.5); }
+        }
+
+        @keyframes et-mizu-halo {
+          0%, 100% { transform: scale(0.98); opacity: 0.75; }
+          50% { transform: scale(1.04); opacity: 0.35; }
+        }
+
+        @keyframes et-mizu-twinkle {
+          0%, 100% { opacity: 0.95; transform: scale(1); }
+          50% { opacity: 0.35; transform: scale(0.75); }
+        }
+
+        @keyframes et-mizu-pulse {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.45; transform: scale(0.8); }
+        }
+
         @media (prefers-reduced-motion: reduce) {
-          .mizu-voice-orb, .mizu-voice-orb::before, .mizu-voice-orb::after, .mizu-ripple { animation: none !important; }
+          .eternia-mizu-halo,
+          .eternia-mizu-avatar,
+          .et-mizu-eyes,
+          .et-mizu-mouth,
+          .et-mizu-star,
+          .eternia-mizu-status-dot {
+            animation: none !important;
+          }
         }
       `}</style>
 
-      <section className="mizu-experience">
-        <div className={`mizu-voice-visual ${mizuState}`} aria-hidden="true">
-          <div className="mizu-voice-ripple" />
-          <div className="mizu-voice-ripple" />
-          <div className="mizu-voice-orb">
-            <div className="mizu-voice-orb-core" />
+      <div className="eternia-mizu-wave" aria-hidden="true" />
+
+      <header className="eternia-mizu-topbar">
+        <div className="eternia-mizu-brand">
+          <span className="eternia-mizu-infinity" aria-hidden="true">
+            ∞
+          </span>
+          <span>Mizu</span>
+          <span className="eternia-mizu-brand-sub">by Eternia</span>
+        </div>
+
+        <button
+          type="button"
+          className="eternia-mizu-resize-btn"
+          onClick={() => setIsExpanded((current) => !current)}
+          aria-label={isExpanded ? "Shrink chat window" : "Expand chat window"}
+          title={isExpanded ? "Chat window size" : "Full screen"}
+        >
+          {isExpanded ? "↙" : "↗"}
+        </button>
+      </header>
+
+      <section className="eternia-mizu-card">
+        <div className="eternia-mizu-eyebrow">
+          <span className="eternia-mizu-eyebrow-spark" aria-hidden="true">
+            ✦
+          </span>
+          <span>Your Safe Voice Sanctuary</span>
+        </div>
+
+        <div className="eternia-mizu-stage" aria-hidden="true">
+          <div className="eternia-mizu-halo" />
+          <div className="eternia-mizu-halo second" />
+
+          <div className="eternia-mizu-medallion">
+            <svg
+              className="eternia-mizu-avatar"
+              viewBox="0 0 200 200"
+              fill="none"
+            >
+              <path
+                d="M150 28 C142 33, 140 44, 146 52 C151 58, 160 60, 167 56 C160 64, 147 64, 140 56 C133 48, 134 35, 143 29 C145 28, 148 28, 150 28 Z"
+                fill="#F3C64F"
+                opacity="0.9"
+              />
+              <circle
+                className="et-mizu-star"
+                cx="42"
+                cy="42"
+                r="2.2"
+                fill="#FDE68A"
+              />
+              <circle
+                className="et-mizu-star s2"
+                cx="166"
+                cy="82"
+                r="2"
+                fill="#E9D5FF"
+              />
+              <circle
+                className="et-mizu-star"
+                cx="32"
+                cy="92"
+                r="1.7"
+                fill="#F3C64F"
+              />
+
+              <path
+                d="M14 134 C54 114, 142 146, 188 112"
+                stroke="#F3C64F"
+                strokeWidth="2.5"
+                strokeOpacity="0.55"
+                strokeLinecap="round"
+              />
+
+              <path
+                d="M46 112 C42 52, 158 52, 154 112 C158 142, 146 164, 134 170 L66 170 C54 164, 42 142, 46 112 Z"
+                fill="#4A2E2B"
+              />
+
+              <path
+                d="M36 196 C46 154, 154 154, 164 196 Z"
+                fill="#9E86D8"
+              />
+              <path
+                d="M72 158 C84 172, 116 172, 128 158"
+                stroke="#DDD6FE"
+                strokeWidth="3"
+                strokeLinecap="round"
+              />
+
+              <rect x="89" y="132" width="22" height="24" rx="10" fill="#F8D7C4" />
+
+              <path
+                d="M50 96 C50 56, 150 56, 150 96"
+                stroke="#3B4D8C"
+                strokeWidth="8"
+                strokeLinecap="round"
+              />
+
+              <ellipse cx="100" cy="102" rx="40" ry="44" fill="#FDE6D8" />
+
+              <ellipse cx="74" cy="113" rx="6.5" ry="3.4" fill="#F49FB6" opacity="0.55" />
+              <ellipse cx="126" cy="113" rx="6.5" ry="3.4" fill="#F49FB6" opacity="0.55" />
+
+              <path
+                d="M58 96 C60 58, 140 58, 142 96 C130 78, 114 74, 98 85 C85 75, 69 80, 58 96 Z"
+                fill="#5B3934"
+              />
+
+              <rect x="44" y="88" width="16" height="34" rx="8" fill="#2E3F7F" />
+              <rect x="48" y="93" width="6" height="24" rx="3" fill="#6378C4" />
+              <rect x="140" y="88" width="16" height="34" rx="8" fill="#2E3F7F" />
+              <rect x="146" y="93" width="6" height="24" rx="3" fill="#6378C4" />
+
+              <path
+                d="M75 93 Q83 90 90 93"
+                stroke="#4A2E2B"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+              />
+              <path
+                d="M110 93 Q117 90 125 93"
+                stroke="#4A2E2B"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+              />
+
+              <g className="et-mizu-eyes">
+                <circle cx="83" cy="103" r="5" fill="#241942" />
+                <circle cx="84.8" cy="101.2" r="1.7" fill="#FFFFFF" />
+                <circle cx="117" cy="103" r="5" fill="#241942" />
+                <circle cx="118.8" cy="101.2" r="1.7" fill="#FFFFFF" />
+              </g>
+
+              <ellipse
+                className="et-mizu-mouth"
+                cx="100"
+                cy="124"
+                rx="7.5"
+                ry="3.6"
+                fill="#C85A72"
+              />
+            </svg>
           </div>
         </div>
 
-        <h1 className="mizu-heading">I’m Mizu.</h1>
+        <h1 className="eternia-mizu-title">Talk. Share. Feel Heard.</h1>
 
-        <div className={`mizu-status ${mizuState}`} aria-live="polite">
-          <span className="mizu-status-indicator" />
+        <div className={`eternia-mizu-status-pill ${mizuState}`} aria-live="polite">
+          <span className="eternia-mizu-status-dot" />
           <span>{statusText}</span>
         </div>
 
-        <p className="mizu-description">{descriptionText}</p>
+        <p className="eternia-mizu-desc">{descriptionText}</p>
 
         {dailyUsageError && (
           <button
             type="button"
-            className="mizu-session-button speak"
+            className="eternia-mizu-cta speak"
             onClick={() => {
               setDailyUsageError("");
               setIsLoadingDailyUsage(true);
@@ -1518,9 +2106,7 @@ export default function CompanionDashboard() {
         )}
 
         <button
-          className={`mizu-session-button ${
-            isSessionActive ? "stop" : "speak"
-          }`}
+          className={`eternia-mizu-cta ${isSessionActive ? "stop" : "speak"}`}
           onClick={toggleVoiceSession}
           disabled={
             isInitializing ||
@@ -1536,13 +2122,13 @@ export default function CompanionDashboard() {
         >
           {isSessionActive ? (
             <>
-              <span className="mizu-stop-icon" aria-hidden="true" />
-              Stop Session
+              <span className="eternia-mizu-stop-square" aria-hidden="true" />
+              End Voice Session
             </>
           ) : (
             <>
               <svg
-                className="mizu-mic-icon"
+                className="eternia-mizu-mic-icon"
                 viewBox="0 0 24 24"
                 fill="none"
                 aria-hidden="true"
@@ -1554,32 +2140,38 @@ export default function CompanionDashboard() {
                   height="13"
                   rx="3"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="2.1"
                 />
                 <path
                   d="M5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="2.1"
                   strokeLinecap="round"
                 />
               </svg>
-              Speak
+              Talk with Mizu
             </>
           )}
         </button>
 
+        <div className="eternia-mizu-trust" aria-hidden="true">
+          <span className="eternia-mizu-trust-item">🛡️ 100% Anonymous</span>
+          <span className="eternia-mizu-trust-item">✦ DPDP Compliant</span>
+          <span className="eternia-mizu-trust-item">🔒 AES-256 Encrypted</span>
+        </div>
+
         {error && (
-          <p className="mizu-error" role="alert">
+          <p className="eternia-mizu-error" role="alert">
             {error}
           </p>
         )}
-
       </section>
 
-      <footer className="mizu-footer">
-        <span />
-        POWERED BY ETERNIA
-        <span />
+      <footer className="eternia-mizu-footer">
+        <span className="eternia-mizu-footer-dot" />
+        <span>
+          {isExpanded ? "Powered by Eternia • 24/7 Safe Space" : "Powered by Eternia"}
+        </span>
       </footer>
     </main>
   );

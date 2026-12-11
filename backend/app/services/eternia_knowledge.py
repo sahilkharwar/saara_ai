@@ -183,6 +183,18 @@ _SECTION_TERMS = {
     "ADMIN DASHBOARD": r"\badmin(?:istrator)? dashboard\b",
 }
 
+_DISTRESS_SUPPORT_PATTERN = re.compile(
+    r"\b(?:"
+    r"not feeling (?:well|good|great|okay|ok)|"
+    r"not doing (?:well|good|great|okay|ok)|"
+    r"feeling (?:down|low|awful|terrible|bad|lonely|hopeless|overwhelmed|anxious|stressed)|"
+    r"having a (?:hard|rough|tough|bad) (?:day|time|night)|"
+    r"can'?t cope|burned out|burnt out|mentally exhausted|"
+    r"theek nahi|accha nahi lag raha|bura lag raha|bahut stress|pareshan|dukhi"
+    r")\b",
+    re.IGNORECASE,
+)
+
 
 def select_product_knowledge(
     question: str,
@@ -233,4 +245,25 @@ def select_product_knowledge(
         "Reference only the documented sections below. Do not infer live "
         "availability, workflows, permissions, prices or outcomes.\n\n"
         + "\n\n".join(selected_sections)
+    )
+
+
+def select_wellbeing_support_suggestions(latest_user_message: str) -> str:
+    """Provide website support tools when the user is not feeling well."""
+    if not latest_user_message or not latest_user_message.strip():
+        return ""
+    if not _DISTRESS_SUPPORT_PATTERN.search(latest_user_message):
+        return ""
+
+    return (
+        "\n\nETERNIA SUPPORT OPTIONS WHEN USER IS NOT FEELING WELL:\n"
+        "The user expressed that they are not feeling well or not doing good. "
+        "Respond with warmth and empathy first, then gently suggest relevant "
+        "support tools available on the Eternia website in plain spoken "
+        "sentences (never recommend Mizu or Saara AI, and avoid bullet lists, "
+        "markdown, or emojis):\n"
+        "- BlackBox: An anonymous voice space to talk, vent, or just be heard.\n"
+        "- Peer Connect: Text chat with trained student peers who understand.\n"
+        "- Expert Connect: Book a session with certified mental health experts.\n"
+        "- Sound Therapy: Curated audio sessions to calm down and focus."
     )
